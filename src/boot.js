@@ -36,6 +36,7 @@ const updater = {
     this.set({ state: 'checking' });
     try {
       const r = await net.fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { 'User-Agent': 'Almaktab', Accept: 'application/vnd.github+json' } });
+      if (r.status === 404) return this.set({ state: 'latest', checkedAt: Date.now() });
       if (!r.ok) throw new Error('GitHub ' + r.status);
       const rel = await r.json();
       const latest = String(rel.tag_name || '').replace(/^v/, '');
