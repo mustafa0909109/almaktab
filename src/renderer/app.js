@@ -230,7 +230,11 @@
   }
   function updNav() {
     const u = S.app && S.app.update; if (!u) return '';
-    if (u.state === 'ready') return `<div class="banner" style="margin:8px 4px 0;flex-direction:column;align-items:stretch"><span>نزل تحديث جديد ${esc(u.version)}</span><button class="btn sm dark" data-act="applyUpdate">أعد التشغيل وحدّث</button></div>`;
+    if (u.state === 'ready') {
+      const busy = S.tasks.some((t) => t.status === 'running') || S.agents.some((a) => a.chat.running);
+      if (S.updateWhenIdle) return `<div class="banner" style="margin:8px 4px 0;flex-direction:column;align-items:stretch"><span>التحديث ${esc(u.version)} ينتظر لحد ما يخلص الشغل</span><button class="btn sm dark" data-act="applyUpdate" data-when="now">حدّث هسه</button><button class="btn sm" data-act="cancelIdleUpdate">إلغاء</button></div>`;
+      return `<div class="banner" style="margin:8px 4px 0;flex-direction:column;align-items:stretch"><span>نزل تحديث جديد ${esc(u.version)}</span>${busy ? `<button class="btn sm dark" data-act="applyUpdate" data-when="idle">حدّث من يخلصون</button><button class="btn sm" data-act="applyUpdate" data-when="now">حدّث هسه ويكملون بعدين</button>` : `<button class="btn sm dark" data-act="applyUpdate" data-when="now">أعد التشغيل وحدّث</button>`}</div>`;
+    }
     if (u.state === 'downloading') return `<div class="help" style="padding:8px 12px">دا ينزّل تحديث ${esc(u.version)}…</div>`;
     if (u.state === 'installer') return `<div class="banner" style="margin:8px 4px 0;flex-direction:column;align-items:stretch"><span>التحديث ${esc(u.version)} يحتاج تنصيب جديد</span><button class="btn sm" data-act="openRelease">افتح صفحة التحديث</button></div>`;
     return '';
@@ -726,7 +730,8 @@
       case 'attach': { const files = await act('pickFiles'); if (files && files.length) { const k = 'chat-' + id; ui.drafts[k] = ((ui.drafts[k] || '') + (ui.drafts[k] ? '\n' : '') + files.map((f) => '"' + f + '"').join('\n')).trim() + ' '; render(); const el = document.getElementById(k); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } } return; }
       case 'makeShortcut': { const r = await act('makeShortcut'); ui.settingsMsg = r; return render(); }
       case 'checkUpdate': return act('checkUpdate');
-      case 'applyUpdate': return act('applyUpdate');
+      case 'applyUpdate': return act('applyUpdate', { when: b.dataset.when });
+      case 'cancelIdleUpdate': return act('cancelIdleUpdate');
       case 'openRelease': return act('openUrl', { url: S.app.update.url });
       case 'openLogin': return act('openLogin');
       case 'loginDone': return act('loginDone');

@@ -39,13 +39,26 @@ function defaultState() {
 function load() {
   dataFile = path.join(app.getPath('userData'), 'almaktab.json');
   try { state = JSON.parse(fs.readFileSync(dataFile, 'utf8')); } catch { state = defaultState(); }
-  // أي شي كان يشتغل من قبل لا يتسكر التطبيق
-  for (const t of state.tasks) if (t.status === 'running') { t.status = 'error'; t.error = 'انقطع لأن التطبيق تسكّر. اضغط "كمّل" حتى يرجع يشتغل.'; }
-  for (const ag of state.agents) { ag.chat.running = false; ag.chat.queue = []; for (const m of ag.chat.messages) m.streaming = false; }
+  // أي شي كان يشتغل من قبل لا يتسكر التطبيق: يرجع يكمل وحده
+  state.updateWhenIdle = false;
+  for (const t of state.tasks) {
+    if (t.status === 'running') {
+      t.status = 'queued'; t.queuedAt = Date.now(); t.pendingMessage = t.sessionId ? 'انقطع شغلك لأن التطبيق رجع اشتغل. كمّل من وين ما وكفت.' : null;
+      t.resumed = true;
+    }
+  }
+  resumeChats = [];
+  for (const ag of state.agents) {
+    if (ag.chat.running && ag.chat.sessionId) resumeChats.push(ag.id);
+    ag.chat.running = false; ag.chat.queue = []; for (const m of ag.chat.messages) m.streaming = false;
+  }
 }
 
 let saveTimer = null, sendTimer = null;
+let resumeChats = [];
+let restarting = false;
 function changed() {
+  if (state && state.updateWhenIdle && !restarting) setTimeout(maybeIdleUpdate, 0);
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     try { fs.writeFileSync(dataFile + '.tmp', JSON.stringify(state)); fs.renameSync(dataFile + '.tmp', dataFile); } catch (e) { console.error(e); }
@@ -129,6 +142,7 @@ function instructions(ag, wsInfo) {
 function runningCount() { return state.tasks.filter((t) => t.status === 'running').length; }
 
 function schedule() {
+  if (restarting) return;
   const max = Math.max(1, Number(state.settings.maxConcurrent) || 1);
   for (const t of state.tasks.filter((x) => x.status === 'queued').sort((a, b) => a.queuedAt - b.queuedAt)) {
     if (runningCount() >= max) break;
@@ -470,7 +484,12 @@ function logLine(id, line) { try { fs.appendFileSync(logFile(), `[${id}] ${Strin
 const actions = {
   getState: () => snapshot(),
   checkUpdate: () => { if (UPD) UPD.check(); },
-  applyUpdate: () => { if (UPD) { for (const c of procs.values()) killTree(c); try { fs.writeFileSync(dataFile, JSON.stringify(state)); } catch {} UPD.restart(); } },
+  applyUpdate: ({ when }) => {
+    if (!UPD) return;
+    if (when === 'idle' && isBusy()) { state.updateWhenIdle = true; event('التحديث ينتظر لحد ما يخلص الشغل'); changed(); return; }
+    restartForUpdate();
+  },
+  cancelIdleUpdate: () => { state.updateWhenIdle = false; changed(); },
   addTask: ({ title, agentId, project, run }) => {
     const t = { id: uid(), title: title.slice(0, 120), prompt: title, agentId, project: project || '', status: 'new', createdAt: now(), log: [] };
     state.tasks.push(t);
@@ -565,6 +584,81 @@ ipcMain.handle('act', async (_e, name, payload) => {
   return fn(payload || {});
 });
 
+function isBusy() {
+  return state.tasks.some((t) => t.status === 'running') || state.agents.some((a) => a.chat.running);
+}
+function maybeIdleUpdate() {
+  if (state.updateWhenIdle && !restarting && !isBusy() && UPD && UPD.status.state === 'ready') restartForUpdate();
+}
+function restartForUpdate() {
+  restarting = true;
+  // نحفظ الشغل حتى يكمل بعد الرجوع
+  for (const t of state.tasks) if (t.status === 'running') { t.status = 'running'; }
+  for (const id of [...chatProcs.keys()]) killChat(id);
+  for (const c of procs.values()) killTree(c);
+  try { fs.writeFileSync(dataFile, JSON.stringify(state)); } catch {}
+  UPD.restart();
+}
+
+// ---------- فحص تحديث سريع (بدون انتظار كاش GitHub) ----------
+const REPO = 'mustafa0909109/almaktab';
+function vcmp(a, b) {
+  const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0) ? 1 : -1; }
+  return 0;
+}
+async function getRepoFile(rel) {
+  const { net } = require('electron');
+  const h = { 'User-Agent': 'Almaktab', Accept: 'application/vnd.github.raw' };
+  try {
+    const r = await net.fetch(`https://api.github.com/repos/${REPO}/contents/updates/${rel}?ref=main&t=${Date.now()}`, { headers: h, cache: 'no-store' });
+    if (r.ok) return await r.text();
+    if (r.status === 404) return null;
+  } catch {}
+  const r2 = await net.fetch(`https://raw.githubusercontent.com/${REPO}/main/updates/${rel}?t=${Date.now()}`, { headers: { 'User-Agent': 'Almaktab' }, cache: 'no-store' });
+  if (r2.status === 404) return null;
+  if (!r2.ok) throw new Error('GitHub ' + r2.status);
+  return await r2.text();
+}
+async function fastCheck() {
+  const U = UPD;
+  if (U.status.state === 'checking' || U.status.state === 'downloading') return;
+  U.set({ state: 'checking' });
+  try {
+    const shell = U.shellVersion || app.getVersion();
+    const root = path.join(app.getPath('userData'), 'app-update');
+    const pointer = path.join(root, 'current.json');
+    const txt = await getRepoFile('latest.json');
+    if (!txt) return U.set({ state: 'latest', checkedAt: Date.now() });
+    const rel = JSON.parse(txt);
+    const latest = String(rel.version || '');
+    if (!latest || vcmp(latest, U.version) <= 0) return U.set({ state: 'latest', checkedAt: Date.now() });
+    let ready = null; try { ready = JSON.parse(fs.readFileSync(pointer, 'utf8')); } catch {}
+    if (ready && ready.version === latest && !ready.bad && fs.existsSync(path.join(root, latest, 'main.js'))) return U.set({ state: 'ready', version: latest, notes: rel.notes || '' });
+    if (rel.minShell && vcmp(rel.minShell, shell) > 0) return U.set({ state: 'installer', version: latest, url: `https://github.com/${REPO}` });
+    U.set({ state: 'downloading', version: latest });
+    const bundle = JSON.parse(await getRepoFile(rel.file || 'almaktab-bundle.json'));
+    if (bundle.version !== latest || !bundle.files || !bundle.files['main.js']) throw new Error('ملف التحديث مو سليم');
+    const dir = path.join(root, latest);
+    fs.rmSync(dir, { recursive: true, force: true });
+    for (const [rel2, b64] of Object.entries(bundle.files)) {
+      const norm = path.normalize(rel2);
+      if (norm.startsWith('..') || path.isAbsolute(norm)) continue;
+      const f = path.join(dir, norm);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, Buffer.from(b64, 'base64'));
+    }
+    fs.writeFileSync(pointer, JSON.stringify({ version: latest, at: Date.now() }));
+    U.set({ state: 'ready', version: latest, notes: rel.notes || '' });
+    notify('المكتب', 'نزل تحديث جديد ' + latest);
+    maybeIdleUpdate();
+  } catch (e) {
+    U.set({ state: 'error', error: String(e.message || e) });
+  }
+}
+if (UPD) UPD.check = fastCheck;
+let lastFocusCheck = 0;
+
 function makeShortcuts(force) {
   if (process.platform !== 'win32' || !app.isPackaged) return { ok: false, text: 'بس على الوندوز' };
   try {
@@ -600,6 +694,13 @@ else {
     if (process.platform === 'win32') app.setAppUserModelId('com.mustafa.almaktab');
     load(); createWindow(); schedule();
     if (!state.settings.shortcutsDone) makeShortcuts(false);
+    if (UPD) {
+      setInterval(() => UPD.check(), 30 * 60 * 1000);
+      win.on('focus', () => { if (Date.now() - lastFocusCheck > 5 * 60 * 1000) { lastFocusCheck = Date.now(); UPD.check(); } });
+    }
+    if (state.tasks.some((t) => t.resumed && t.status === 'queued')) { event('رجع يكمل الشغل اللي انقطع'); for (const t of state.tasks) t.resumed = false; changed(); }
+    for (const id of resumeChats) { const ag = agentById(id); if (ag) setTimeout(() => sendChat(ag, 'انقطع ردك لأن التطبيق رجع اشتغل. كمّل من وين ما وكفت.', true), 1500); }
+    resumeChats = [];
   });
   app.on('before-quit', () => {
     for (const id of [...chatProcs.keys()]) killChat(id);
