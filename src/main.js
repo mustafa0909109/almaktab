@@ -99,7 +99,7 @@ function dec(k) {
 function auth() { if (!state.auth) state.auth = { limitUntil: 0, keyId: null }; return state.auth; }
 function keysList() { return (state.settings.apiKeys || []).filter((k) => !k.disabled); }
 function usableKey() {
-  const ks = keysList().filter((k) => !k.exhaustedUntil || k.exhaustedUntil < now());
+  const ks = keysList().filter((k) => !k.exhaustedUntil || k.exhaustedUntil < now()).sort((a, b) => (a.lastTest && !a.lastTest.ok ? 1 : 0) - (b.lastTest && !b.lastTest.ok ? 1 : 0));
   const cur = ks.find((k) => k.id === auth().keyId);
   return cur || ks[0] || null;
 }
@@ -138,6 +138,65 @@ function handleLimit(text, usedKey) {
   const k = usableKey();
   event(`خلص حد اشتراك Claude، تحولت لمفتاح API "${k.name}"`); notify('المكتب', 'خلص حد الاشتراك، صار يشتغل على مفتاح API');
   changed(); return true;
+}
+
+async function checkKey(k, deep) {
+  const { net } = require('electron');
+  const key = dec(k);
+  const base = (k.baseUrl || 'https://api.anthropic.com').replace(/\/+$/, '').replace(/\/v1$/, '');
+  const headers = k.baseUrl ? { Authorization: 'Bearer ' + key, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' } : { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' };
+  const lines = []; let ok = true;
+  const add = (good, text) => { lines.push({ ok: good, text }); if (!good) ok = false; };
+  const why = (status, body) => {
+    const msg = (body && body.error && (body.error.message || body.error.type)) || '';
+    if (status === 401) return 'المفتاح غلط أو منحذف';
+    if (status === 403) return 'المفتاح ما عنده صلاحية' + (msg ? ': ' + msg : '');
+    if (status === 429) return 'وصل حد الطلبات هسه، جرّب بعد شوية';
+    if (status === 529 || status === 503) return 'الخادم مضغوط هسه، مو مشكلة بالمفتاح';
+    if (/credit|balance|billing/i.test(msg)) return 'الرصيد خلص أو ما مفعّل الدفع';
+    return 'خطأ ' + status + (msg ? ': ' + msg : '');
+  };
+  if (!key) { add(false, 'ما گدرت أفك تشفير المفتاح، احذفه وضيفه من جديد'); return { at: now(), ok: false, lines }; }
+  // 1) الاتصال + صحة المفتاح + الموديلات (بدون كلفة)
+  let models = [];
+  const t0 = now();
+  try {
+    const r = await net.fetch(base + '/v1/models?limit=100', { headers });
+    const ms = now() - t0;
+    let body = null; try { body = await r.json(); } catch {}
+    if (!r.ok) { add(true, `الاتصال بالخادم شغّال (${ms}ms)`); add(false, why(r.status, body)); return { at: now(), ok: false, lines }; }
+    add(true, `الاتصال بالخادم شغّال (${ms}ms)`);
+    add(true, 'المفتاح صحيح');
+    models = ((body && body.data) || []).map((m) => m.id);
+  } catch (e) { add(false, 'ما يوصل للخادم: ' + (e.message || e)); return { at: now(), ok: false, lines }; }
+  if (models.length) {
+    const fam = ['opus', 'sonnet', 'haiku'].map((f) => [f, models.some((m) => m.toLowerCase().includes(f))]);
+    add(fam.some((x) => x[1]), 'الموديلات المتاحة: ' + fam.map(([f, has]) => (has ? '✓ ' : '✗ ') + f[0].toUpperCase() + f.slice(1)).join('  ') + ` (${models.length} موديل)`);
+  }
+  // 2) الرصيد: طلب صغير جداً (توكن واحد)
+  const testModel = k.model || models.find((m) => /haiku/i.test(m)) || models.find((m) => /sonnet/i.test(m)) || models[0] || 'claude-haiku-4-5';
+  try {
+    const t1 = now();
+    const r = await net.fetch(base + '/v1/messages', { method: 'POST', headers, body: JSON.stringify({ model: testModel, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] }) });
+    let body = null; try { body = await r.json(); } catch {}
+    if (r.ok) add(true, `الرصيد يكفي، والرد اشتغل على ${testModel} (${now() - t1}ms)`);
+    else add(false, why(r.status, body));
+    const rem = r.headers.get('anthropic-ratelimit-requests-remaining'), lim = r.headers.get('anthropic-ratelimit-requests-limit');
+    const trem = r.headers.get('anthropic-ratelimit-tokens-remaining') || r.headers.get('anthropic-ratelimit-input-tokens-remaining');
+    if (rem && lim) add(true, `حد الطلبات: باقي ${rem} من ${lim} بالدقيقة` + (trem ? ` · باقي ${Number(trem).toLocaleString('en')} توكن` : ''));
+  } catch (e) { add(false, 'فشل طلب التجربة: ' + (e.message || e)); }
+  // 3) اختياري: تجربة حقيقية داخل Claude Code
+  if (deep && ok) {
+    const exe = resolveClaude(state.settings.claudePath);
+    if (!exe) add(false, 'ما لگيت Claude Code حتى أجرّب بيه');
+    else {
+      const env = k.baseUrl ? { ANTHROPIC_BASE_URL: k.baseUrl, ANTHROPIC_AUTH_TOKEN: key, ANTHROPIC_API_KEY: '' } : { ANTHROPIC_API_KEY: key };
+      const t2 = now();
+      const r = await new Promise((res) => claudeProbe(exe, env, k.model || 'haiku', (good, text) => res({ good, text })));
+      add(r.good, r.good ? `Claude Code اشتغل بالمفتاح (${((now() - t2) / 1000).toFixed(1)}ث)` : 'Claude Code ما اشتغل بالمفتاح: ' + r.text);
+    }
+  }
+  return { at: now(), ok, lines };
 }
 
 const agentById = (id) => state.agents.find((a) => a.id === id);
@@ -645,13 +704,13 @@ const actions = {
   },
   removeKey: ({ id }) => { state.settings.apiKeys = (state.settings.apiKeys || []).filter((k) => k.id !== id); if (auth().keyId === id) auth().keyId = null; changed(); },
   toggleKey: ({ id }) => { const k = (state.settings.apiKeys || []).find((x) => x.id === id); if (k) { k.disabled = !k.disabled; k.exhaustedUntil = 0; } changed(); },
-  testKey: ({ id }) => new Promise((res) => {
-    const k = (state.settings.apiKeys || []).find((x) => x.id === id); const exe = resolveClaude(state.settings.claudePath);
-    if (!k || !exe) return res({ ok: false, text: 'ما لگيت Claude Code' });
-    const key = dec(k);
-    const env = k.baseUrl ? { ANTHROPIC_BASE_URL: k.baseUrl, ANTHROPIC_AUTH_TOKEN: key, ANTHROPIC_API_KEY: '' } : { ANTHROPIC_API_KEY: key };
-    claudeProbe(exe, env, k.model || 'haiku', (ok, text) => res({ ok, text: ok ? 'المفتاح شغّال: ' + text : 'ما اشتغل: ' + text }));
-  }),
+  testKey: async ({ id, deep }) => {
+    const k = (state.settings.apiKeys || []).find((x) => x.id === id);
+    if (!k) return null;
+    const r = await checkKey(k, deep);
+    k.lastTest = r; changed();
+    return r;
+  },
   setKeyMode: ({ mode }) => { state.settings.keyMode = mode; for (const id of [...chatProcs.keys()]) killChat(id); changed(); },
   backToSub: () => { auth().limitUntil = 0; auth().keyId = null; for (const id of [...chatProcs.keys()]) killChat(id); event('رجع يشتغل على اشتراك Claude'); changed(); },
   warmChat: ({ id }) => { const ag = agentById(id); if (ag) warmChat(ag); },
