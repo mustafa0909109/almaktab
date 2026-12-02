@@ -172,6 +172,10 @@
   // ---------- الرسم ----------
   function render() {
     if (!S) return;
+    // لا تعيد الرسم وقائمة منسدلة مفتوحة، حتى ما تتسكر بوجهك
+    const fe = document.activeElement;
+    if (fe && fe.tagName === 'SELECT' && !ui.forceRender) { ui.pendingRender = true; return; }
+    ui.forceRender = false; ui.pendingRender = false;
     const ae = document.activeElement;
     const typing = ae && (ae.tagName === 'TEXTAREA' || (ae.tagName === 'INPUT' && !['checkbox', 'radio'].includes(ae.type)));
     const focus = ae && ae.id ? { id: ae.id, s: typing ? ae.selectionStart : null, e: typing ? ae.selectionEnd : null, v: typing ? ae.value : null } : null;
@@ -662,6 +666,7 @@
     if (el.dataset.chname) editChain({ name: el.value });
     if (el.dataset.taskEdit) debounce('te' + el.dataset.taskEdit, () => act('updateTask', { id: el.dataset.taskEdit, patch: { prompt: el.value, title: el.value.split('\n')[0].slice(0, 120) } }), 400);
   });
+  document.addEventListener('focusout', (e) => { if (e.target.tagName === 'SELECT' && ui.pendingRender) setTimeout(() => { if (!document.activeElement || document.activeElement.tagName !== 'SELECT') render(); }, 0); });
   document.addEventListener('change', (e) => {
     const el = e.target;
     if (el.dataset.set) act('saveSettings', { settings: { [el.dataset.set]: el.value } });
@@ -701,7 +706,7 @@
     const s = c.steps.find((x) => x.id === ui.stepId); if (!s) return;
     Object.assign(s, patch);
     commitChain(rerender);
-    if (rerender) render();
+    if (rerender) { ui.forceRender = true; render(); }
   }
 
   document.addEventListener('keydown', (e) => {
