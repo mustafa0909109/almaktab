@@ -175,6 +175,10 @@
     // لا تعيد الرسم وقائمة منسدلة مفتوحة، حتى ما تتسكر بوجهك
     const fe = document.activeElement;
     if (fe && fe.tagName === 'SELECT' && !ui.forceRender) { ui.pendingRender = true; return; }
+    // إذا دتحدد نص حتى تنسخه، لا تعيد الرسم لحد ما تخلص
+    const selNow = window.getSelection();
+    const typingNow = fe && (fe.tagName === 'TEXTAREA' || fe.tagName === 'INPUT');
+    if (!ui.forceRender && !typingNow && selNow && !selNow.isCollapsed && selNow.toString().trim() && $app.contains(selNow.anchorNode)) { ui.pendingRender = true; return; }
     ui.forceRender = false; ui.pendingRender = false;
     const ae = document.activeElement;
     const typing = ae && (ae.tagName === 'TEXTAREA' || (ae.tagName === 'INPUT' && !['checkbox', 'radio'].includes(ae.type)));
@@ -666,6 +670,7 @@
     if (el.dataset.chname) editChain({ name: el.value });
     if (el.dataset.taskEdit) debounce('te' + el.dataset.taskEdit, () => act('updateTask', { id: el.dataset.taskEdit, patch: { prompt: el.value, title: el.value.split('\n')[0].slice(0, 120) } }), 400);
   });
+  document.addEventListener('selectionchange', () => { if (!ui.pendingRender) return; const sl = window.getSelection(); if (!sl || sl.isCollapsed) setTimeout(() => { const s2 = window.getSelection(); if (!s2 || s2.isCollapsed) render(); }, 150); });
   document.addEventListener('focusout', (e) => { if (e.target.tagName === 'SELECT' && ui.pendingRender) setTimeout(() => { if (!document.activeElement || document.activeElement.tagName !== 'SELECT') render(); }, 0); });
   document.addEventListener('change', (e) => {
     const el = e.target;

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, nativeImage, shell, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, nativeImage, shell, Notification, Menu, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
@@ -871,7 +871,15 @@ function makeShortcuts(force) {
   } catch (e) { return { ok: false, text: e.message }; }
 }
 
+function setAppMenu() {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: 'تعديل', submenu: [{ role: 'undo', label: 'تراجع' }, { role: 'redo', label: 'إعادة' }, { type: 'separator' }, { role: 'cut', label: 'قص' }, { role: 'copy', label: 'نسخ' }, { role: 'paste', label: 'لصق' }, { role: 'selectAll', label: 'تحديد الكل' }] },
+    { label: 'عرض', submenu: [{ role: 'reload', label: 'إعادة تحميل' }, { role: 'zoomIn', label: 'تكبير' }, { role: 'zoomOut', label: 'تصغير' }, { role: 'resetZoom', label: 'الحجم الأصلي' }, { role: 'togglefullscreen', label: 'ملء الشاشة' }] }
+  ]));
+}
+
 function createWindow() {
+  setAppMenu();
   win = new BrowserWindow({
     width: 1400, height: 900, minWidth: 900, minHeight: 600,
     backgroundColor: '#F4F4F1', title: 'المكتب', autoHideMenuBar: true, icon: path.join(__dirname, 'icon.png'),
@@ -880,6 +888,27 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  // قائمة الكلك اليمين: نسخ ولصق
+  win.webContents.on('context-menu', (_e, p) => {
+    const items = [];
+    const hasSel = !!(p.selectionText && p.selectionText.trim());
+    if (p.isEditable) {
+      items.push({ label: 'قص', role: 'cut', enabled: p.editFlags.canCut && hasSel });
+      items.push({ label: 'نسخ', role: 'copy', enabled: p.editFlags.canCopy && hasSel });
+      items.push({ label: 'لصق', role: 'paste', enabled: p.editFlags.canPaste });
+      items.push({ type: 'separator' });
+      items.push({ label: 'تحديد الكل', role: 'selectAll' });
+      items.push({ type: 'separator' });
+      items.push({ label: 'تراجع', role: 'undo', enabled: p.editFlags.canUndo });
+      items.push({ label: 'إعادة', role: 'redo', enabled: p.editFlags.canRedo });
+    } else if (hasSel) {
+      items.push({ label: 'نسخ', role: 'copy' });
+      items.push({ label: 'تحديد الكل', role: 'selectAll' });
+    }
+    if (p.linkURL && /^https:/.test(p.linkURL)) items.push({ label: 'نسخ الرابط', click: () => clipboard.writeText(p.linkURL) });
+    if (p.mediaType === 'image' && p.srcURL && p.srcURL.startsWith('data:')) items.push({ label: 'نسخ الصورة', click: () => clipboard.writeImage(nativeImage.createFromDataURL(p.srcURL)) });
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+  });
 }
 
 const single = app.requestSingleInstanceLock();

@@ -335,3 +335,6 @@ textarea.inp{height:auto;padding:10px 12px;line-height:1.7;font-weight:600;resiz
 .key-row{flex-wrap:wrap}
 .key-test{flex-basis:100%;display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--line2);padding-top:8px;margin-top:4px;font-size:13px;font-weight:600}
 .kt-ok{color:var(--green)}.kt-bad{color:var(--red)}
+.bubble,.note,.log,.m-sys,.errbox,.key-test,.events{user-select:text;-webkit-user-select:text}
+.bubble ::selection{background:rgba(20,99,75,.25)}
+.bubble.me ::selection{background:rgba(255,255,255,.35)}
