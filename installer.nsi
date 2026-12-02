@@ -1,7 +1,7 @@
 Unicode true
 !include "MUI2.nsh"
 Name "Almaktab"
-OutFile "dist/Almaktab-Setup-0.1.2.exe"
+OutFile "dist/Almaktab-Setup-0.1.3.exe"
 InstallDir "$LOCALAPPDATA\Programs\Almaktab"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
@@ -27,7 +27,7 @@ Section "Install"
   Delete "$SMPROGRAMS\Almaktab.lnk"
   CreateShortcut "$DESKTOP\المكتب.lnk" "$INSTDIR\Almaktab.exe" "" "$INSTDIR\icon.ico" 0
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Almaktab" "DisplayName" "Almaktab"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Almaktab" "DisplayVersion" "0.1.2"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Almaktab" "DisplayVersion" "0.1.3"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Almaktab" "Publisher" "Mustafa Abd"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Almaktab" "DisplayIcon" "$INSTDIR\icon.ico"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Almaktab" "UninstallString" "$INSTDIR\Uninstall.exe"

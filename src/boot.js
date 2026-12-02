@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 
 const REPO = 'mustafa0909109/almaktab';
-const ASSET = 'almaktab-bundle.json';
+const RAW = `https://raw.githubusercontent.com/${REPO}/main/updates`;
 const SHELL_VERSION = require('../package.json').version;
 
 const cmp = (a, b) => {
@@ -35,23 +35,21 @@ const updater = {
     if (this.status.state === 'checking' || this.status.state === 'downloading') return;
     this.set({ state: 'checking' });
     try {
-      const r = await net.fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { 'User-Agent': 'Almaktab', Accept: 'application/vnd.github+json' } });
+      const r = await net.fetch(`${RAW}/latest.json?t=${Date.now()}`, { headers: { 'User-Agent': 'Almaktab', 'Cache-Control': 'no-cache' } });
       if (r.status === 404) return this.set({ state: 'latest', checkedAt: Date.now() });
       if (!r.ok) throw new Error('GitHub ' + r.status);
       const rel = await r.json();
-      const latest = String(rel.tag_name || '').replace(/^v/, '');
+      const latest = String(rel.version || '');
       const ready = readJson(pointer);
       if (!latest || cmp(latest, version) <= 0) return this.set({ state: 'latest', checkedAt: Date.now() });
-      if (ready && ready.version === latest && !ready.bad) return this.set({ state: 'ready', version: latest, notes: rel.body || '' });
-      const asset = (rel.assets || []).find((a) => a.name === ASSET);
-      if (!asset) return this.set({ state: 'latest', checkedAt: Date.now() });
+      if (ready && ready.version === latest && !ready.bad) return this.set({ state: 'ready', version: latest, notes: rel.notes || '' });
+      if (rel.minShell && cmp(rel.minShell, SHELL_VERSION) > 0) return this.set({ state: 'installer', version: latest, url: `https://github.com/${REPO}` });
       this.set({ state: 'downloading', version: latest });
-      const d = await net.fetch(asset.browser_download_url, { headers: { 'User-Agent': 'Almaktab' } });
+      const d = await net.fetch(`${RAW}/${rel.file || 'almaktab-bundle.json'}?t=${Date.now()}`, { headers: { 'User-Agent': 'Almaktab', 'Cache-Control': 'no-cache' } });
       if (!d.ok) throw new Error('تنزيل ' + d.status);
       const bundle = JSON.parse(await d.text());
       if (bundle.version !== latest || !bundle.files || !bundle.files['main.js']) throw new Error('ملف التحديث مو سليم');
-      if (bundle.minShell && cmp(bundle.minShell, SHELL_VERSION) > 0) return this.set({ state: 'installer', version: latest, url: rel.html_url });
-      const dir = path.join(updRoot, latest);
+            const dir = path.join(updRoot, latest);
       fs.rmSync(dir, { recursive: true, force: true });
       for (const [rel2, b64] of Object.entries(bundle.files)) {
         const norm = path.normalize(rel2);
@@ -62,7 +60,7 @@ const updater = {
       }
       fs.mkdirSync(updRoot, { recursive: true });
       fs.writeFileSync(pointer, JSON.stringify({ version: latest, at: Date.now() }));
-      this.set({ state: 'ready', version: latest, notes: rel.body || '' });
+      this.set({ state: 'ready', version: latest, notes: rel.notes || '' });
     } catch (e) {
       this.set({ state: 'error', error: String(e.message || e) });
     }
