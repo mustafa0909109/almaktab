@@ -661,22 +661,23 @@
     e.preventDefault();
     const f = e.target, kind = f.dataset.form;
     const submitRun = e.submitter ? e.submitter.dataset.run : '0';
+    const clearField = (id) => { const el = document.getElementById(id); if (el) { el.value = ''; if (el.tagName === 'TEXTAREA' && el.closest('.composer')) el.style.height = 'auto'; } };
     if (kind === 'addTask') {
       const title = (ui.drafts.newTitle || '').trim(); if (!title) return;
       const agentId = ui.drafts.newAgent || (S.agents[0] && S.agents[0].id);
       act('addTask', { title, agentId, project: ui.drafts.newProject || '', run: submitRun === '1' });
-      ui.drafts.newTitle = ''; render();
+      ui.drafts.newTitle = ''; clearField('newTitle'); render();
     } else if (kind === 'quickAdd') {
       const title = (ui.drafts.qTitle || '').trim(); if (!title) return;
       const agentId = ui.drafts.qAgent || ui.modal.agentId || (S.agents[0] && S.agents[0].id);
       act('addTask', { title, agentId, project: ui.drafts.qProject || '', run: submitRun === '1' });
-      ui.drafts.qTitle = ''; ui.modal = null; render();
+      ui.drafts.qTitle = ''; clearField('qTitle'); ui.modal = null; render();
     } else if (kind === 'chat') {
       const id = f.dataset.id, k = 'chat-' + id, text = (ui.drafts[k] || '').trim(); if (!text) return;
-      act('sendChat', { id, text }); ui.drafts[k] = ''; render();
+      act('sendChat', { id, text }); ui.drafts[k] = ''; clearField(k); render();
     } else if (kind === 'taskReply') {
       const id = f.dataset.id, k = 'reply-' + id, text = (ui.drafts[k] || '').trim(); if (!text) return;
-      act('resumeTask', { id, message: text }); ui.drafts[k] = ''; render();
+      act('resumeTask', { id, message: text }); ui.drafts[k] = ''; clearField(k); render();
     }
   });
 
