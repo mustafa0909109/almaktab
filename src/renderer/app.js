@@ -30,7 +30,7 @@
   };
 
   const agent = (id) => S.agents.find((a) => a.id === id);
-  const agentKey = (x) => JSON.stringify([x.name, x.role, x.model, x.personality, x.color, !!x.safe, x.workspace.type, x.workspace.repo, x.workspace.branch]);
+  const agentKey = (x) => JSON.stringify([x.name, x.role, x.model, x.personality, x.color, !!x.safe, !!x.mcp, x.workspace.type, x.workspace.repo, x.workspace.branch]);
   const initials = (name) => {
     const w = String(name || '؟').replace(/[a-z0-9]+/gi, '').trim().split(/\s+/).filter(Boolean).map((x) => x.replace(/^ال(?=..)/, ''));
     return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || '؟').slice(0, 2));
@@ -459,19 +459,22 @@
           <label class="fld" for="adBranch">الفرع اللي يسلّم عليه<input id="adBranch" class="inp mono" data-adw="branch" value="${esc(d.workspace.branch)}"></label>
           <div class="help">ينزّل المستودع ويشتغل على هذا الفرع بس، ومن يخلص يرفع شغله عليه حتى تراجعه قبل الدمج. لازم يكون Git مسجّل دخول على حسابك.</div>`}
         <label class="check" for="adSafe">يطلب موافقتي قبل الحذف أو النشر<input id="adSafe" type="checkbox" data-adf="safe" ${d.safe ? 'checked' : ''}></label>
+        <label class="check" for="adMcp">يستخدم أدوات MCP المنصّبة عندك<input id="adMcp" type="checkbox" data-adf="mcp" ${d.mcp ? 'checked' : ''}></label>
+        <div class="help" style="margin-top:-12px">إذا مطفي يبدي أسرع. شغّله بس إذا يحتاج أدوات مثل Supabase أو Figma.</div>
         <div class="row"><button class="btn pri" data-act="saveAgent" ${dirty ? '' : 'disabled'}>حفظ</button><button class="btn danger" data-act="deleteAgent" data-id="${esc(a.id)}">حذف الـ agent</button></div>
       </aside>
       <section class="chat">
         <div class="chat-head">
           <div class="row">${avatar(a)}<div><div style="font-size:17px;font-weight:800">${esc(a.name)}</div><div style="font-size:13px;font-weight:600;color:${headColor}">${headLine}</div></div></div>
-          <div class="row"><span class="badge">${esc(MODEL_LABEL[a.model] || a.model)}</span>${t && status !== 'idle' ? `<button class="btn sm" data-act="openTask" data-id="${t.id}">التاسك</button>` : ''}<button class="btn sm" data-act="newChat" data-id="${esc(a.id)}">محادثة جديدة</button></div>
+          <div class="row">${a.chat.lastLatency ? `<span class="help" title="الوقت لحد ما بدأ آخر رد">أول رد: ${(a.chat.lastLatency / 1000).toFixed(1)}ث</span>` : ''}<span class="badge">${esc(MODEL_LABEL[a.model] || a.model)}</span>${t && status !== 'idle' ? `<button class="btn sm" data-act="openTask" data-id="${t.id}">التاسك</button>` : ''}<button class="btn sm" data-act="newChat" data-id="${esc(a.id)}">محادثة جديدة</button></div>
         </div>
         ${S.needsLogin ? `<div style="padding:12px 28px 0">${loginBanner()}</div>` : ''}
         ${waiting ? `<div style="padding:12px 28px 0"><div class="banner"><span>${waiting.waitReason === 'permission' ? 'يحتاج موافقتك: ' + esc((waiting.denials || []).join('، ')) : 'سؤاله: ' + esc(String(waiting.result || '').slice(0, 300))}</span>${waiting.waitReason === 'permission' ? `<button class="btn sm dark" data-act="allowTask" data-id="${waiting.id}">اسمحله</button>` : ''}</div><div class="help" style="margin-top:6px">ردك هنا يروح للتاسك "${esc(waiting.title)}".</div></div>` : ''}
-        <div class="msgs" data-keep-scroll="chat-${esc(a.id)}" data-stick="1"><div class="msgs-in">${msgs || `<div class="chat-empty">${avatar(a, 'xl')}<div class="ce-t">احجي ويا ${esc(a.name)}</div><div class="ce-s">يشتغل بفولدره ويشوف ملفاته، ويرد عليك مباشرة.</div><div class="chips" style="justify-content:center">${['شنو دتشتغل هسه؟', 'لخصلي آخر شغل سويته', 'شنو الملفات اللي بفولدرك؟'].map((q) => `<button class="chip" data-suggest="${esc(q)}" data-id="${esc(a.id)}">${esc(q)}</button>`).join('')}</div></div>`}${a.chat.running && !(a.chat.messages.length && a.chat.messages[a.chat.messages.length - 1].streaming) ? `<div class="m-row agent"><div class="m-av">${avatar(a)}</div><div class="bubble agent dots"><i></i><i></i><i></i></div></div>` : ''}</div></div>
+        <div class="msgs" data-keep-scroll="chat-${esc(a.id)}" data-stick="1"><div class="msgs-in">${msgs || `<div class="chat-empty">${avatar(a, 'xl')}<div class="ce-t">احجي ويا ${esc(a.name)}</div><div class="ce-s">يشتغل بفولدره ويشوف ملفاته، ويرد عليك مباشرة.</div><div class="chips" style="justify-content:center">${['شنو دتشتغل هسه؟', 'لخصلي آخر شغل سويته', 'شنو الملفات اللي بفولدرك؟'].map((q) => `<button class="chip" data-suggest="${esc(q)}" data-id="${esc(a.id)}">${esc(q)}</button>`).join('')}</div></div>`}${a.chat.running && !(a.chat.messages.length && a.chat.messages[a.chat.messages.length - 1].streaming) ? `<div class="m-row agent"><div class="m-av">${avatar(a)}</div><div class="bubble agent dots"><i></i><i></i><i></i><span class="think" data-since="${a.chat.turnStartedAt || Date.now()}">يفكر…</span></div></div>` : ''}</div></div>
         <form class="composer" data-form="chat" data-id="${esc(a.id)}"><div class="box">
           <label class="sr" for="chat-${esc(a.id)}">رسالة</label>
           <textarea id="chat-${esc(a.id)}" rows="1" data-draft="chat-${esc(a.id)}" placeholder="اكتب رسالة لـ ${esc(a.name)}…  (Enter للإرسال، Shift+Enter لسطر جديد)">${esc(draft('chat-' + a.id, ''))}</textarea>
+          <button type="button" class="icon-btn" data-act="attach" data-id="${esc(a.id)}" aria-label="ارفق ملف"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button>
           ${a.chat.running ? `<button type="button" class="icon-btn" data-act="stopChat" data-id="${esc(a.id)}" aria-label="إيقاف"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button>` : ''}
           <button class="icon-btn send" type="submit" aria-label="إرسال"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></button>
         </div></form>
@@ -485,7 +488,9 @@
     h = h.replace(/`([^`\n]+)`/g, '<code>$1</code>');
     h = h.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
     h = h.replace(/^#{1,3} (.+)$/gm, '<b class="mh">$1</b>');
-    h = h.replace(/^[-•] (.+)$/gm, '<span class="li">$1</span>');
+    h = h.replace(/^[-•*] (.+)$/gm, '<span class="li">$1</span>');
+    h = h.replace(/^(\d+)[.)] (.+)$/gm, '<span class="oli"><b>$1.</b> $2</span>');
+    h = h.replace(/(https:\/\/[^\s<)]+)/g, '<a href="#" data-url="$1">$1</a>');
     return h;
   }
   function chatHtml(a) {
@@ -496,8 +501,8 @@
       flush();
       const t = m.ts ? `<time>${esc(time(m.ts))}</time>` : '';
       if (m.role === 'me') out.push(`<div class="m-row me"><div class="bubble me">${md(m.text)}</div>${t}</div>`);
-      else if (m.role === 'agent') out.push(`<div class="m-row agent"><div class="m-av">${avatar(a)}</div><div class="m-col"><div class="bubble agent">${md(m.text)}${m.streaming ? '<span class="caret"></span>' : ''}</div>${t}</div></div>`);
-      else out.push(`<div class="m-sys">${esc(m.text)}</div>`);
+      else if (m.role === 'agent') out.push(`<div class="m-row agent"><div class="m-av">${avatar(a)}</div><div class="m-col"><div class="bubble agent">${md(m.text)}${m.streaming ? '<span class="caret"></span>' : ''}</div><div class="m-meta">${t}${m.streaming ? '' : `<button class="m-act" data-copy="${i}" data-id="${esc(a.id)}">نسخ</button>`}</div></div></div>`);
+      else out.push(`<div class="m-sys">${esc(m.text)}${m.retry && i === a.chat.messages.length - 1 ? ` <button class="m-act" data-act="retryChat" data-id="${esc(a.id)}">أعد المحاولة</button>` : ''}</div>`);
     });
     flush();
     return out.join('');
@@ -584,7 +589,7 @@
       <div class="fld">مكان Claude Code
         <div class="row" style="flex-wrap:nowrap"><input id="sPath" class="inp mono" style="flex:1" data-set="claudePath" value="${esc(st.claudePath)}" placeholder="تلقائي"><button class="btn" data-act="pickClaude">اختار</button></div>
         <span class="help">خليه فارغ حتى يلگاه التطبيق بنفسه. التطبيق يستخدم Claude Code اللي على حاسبتك ونفس اشتراكك.</span></div>
-      <div class="row"><button class="btn dark" data-act="testClaude">افحص الاتصال</button><button class="btn" data-act="openLog">افتح سجل التشغيل</button>${S.exeFound ? '<span class="pill st-done">لگيته</span>' : '<span class="pill st-err">ما لگيته</span>'}</div>
+      <div class="row"><button class="btn dark" data-act="testClaude">افحص الاتصال</button><button class="btn" data-act="openLog">افتح سجل التشغيل</button><button class="btn" data-act="makeShortcut">اختصار على سطح المكتب</button>${S.exeFound ? '<span class="pill st-done">لگيته</span>' : '<span class="pill st-err">ما لگيته</span>'}</div>
       ${loginBanner()}
       <div class="row" style="border-top:1px solid var(--line2);padding-top:16px"><span>الإصدار <span class="mono">${esc(S.app ? S.app.version : '')}</span></span><span class="muted" style="font-size:13px">${esc(updText())}</span><button class="btn sm" data-act="checkUpdate">افحص التحديثات</button></div>
       ${msg ? `<div class="${msg.ok ? 'okbox' : 'errbox'}">${esc(msg.text)}</div>` : ''}
@@ -679,7 +684,9 @@
     const t = e.target;
     if (t.classList && t.classList.contains('modal-bg')) { ui.modal = null; return render(); }
     const go = t.closest('[data-go]');
-    if (go) { document.getElementById('main') && (document.getElementById('main').dataset.mode = 'x'); ui.view = go.dataset.go; ui.modal = null; ui.settingsMsg = null; if (!ui.view.startsWith('agent:')) ui.agentDraft = null; return render(); }
+    if (go) { document.getElementById('main') && (document.getElementById('main').dataset.mode = 'x'); ui.view = go.dataset.go; if (ui.view.startsWith('agent:')) act('warmChat', { id: ui.view.slice(6) }); ui.modal = null; ui.settingsMsg = null; if (!ui.view.startsWith('agent:')) ui.agentDraft = null; return render(); }
+    const cpy = t.closest('[data-copy]'); if (cpy) { const a = agent(cpy.dataset.id); const m = a && a.chat.messages[Number(cpy.dataset.copy)]; if (m) { act('copyText', { text: m.text }); cpy.textContent = 'انتسخ ✓'; setTimeout(() => { cpy.textContent = 'نسخ'; }, 1200); } return; }
+    const lnk = t.closest('[data-url]'); if (lnk) { e.preventDefault(); act('openUrl', { url: lnk.dataset.url }); return; }
     const sg = t.closest('[data-suggest]'); if (sg) { act('sendChat', { id: sg.dataset.id, text: sg.dataset.suggest }); return; }
     const om = t.closest('[data-opsmode]'); if (om) { ui.opsMode = om.dataset.opsmode; try { localStorage.setItem('opsMode', ui.opsMode); } catch {} document.getElementById('main').dataset.mode = 'x'; return render(); }
     const fl = t.closest('[data-filter]'); if (fl) { ui.filter = fl.dataset.filter; return render(); }
@@ -714,6 +721,9 @@
       case 'stopChat': return act('stopChat', { id });
       case 'pickClaude': return act('pickClaude');
       case 'openLog': return act('openLog');
+      case 'retryChat': return act('retryChat', { id });
+      case 'attach': { const files = await act('pickFiles'); if (files && files.length) { const k = 'chat-' + id; ui.drafts[k] = ((ui.drafts[k] || '') + (ui.drafts[k] ? '\n' : '') + files.map((f) => '"' + f + '"').join('\n')).trim() + ' '; render(); const el = document.getElementById(k); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } } return; }
+      case 'makeShortcut': { const r = await act('makeShortcut'); ui.settingsMsg = r; return render(); }
       case 'checkUpdate': return act('checkUpdate');
       case 'applyUpdate': return act('applyUpdate');
       case 'openRelease': return act('openUrl', { url: S.app.update.url });
@@ -733,6 +743,10 @@
       case 'deleteChain': if (confirm('تحذف السلسلة؟')) { act('deleteChain', { id: ui.chainId }); ui.chainId = null; ui.pendingChain = null; } return;
     }
   });
+
+  setInterval(() => {
+    document.querySelectorAll('.think[data-since]').forEach((el) => { const sec = Math.floor((Date.now() - Number(el.dataset.since)) / 1000); el.textContent = sec >= 2 ? `يفكر… ${ar(sec)}ث` : 'يفكر…'; });
+  }, 500);
 
   // ---------- البداية ----------
   api.onState((s) => { S = s; scheduleRender(); });

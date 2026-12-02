@@ -77,7 +77,16 @@ const taskById = (id) => state.tasks.find((t) => t.id === id);
 function git(args, cwd) {
   return new Promise((res, rej) => execFile('git', args, { cwd, windowsHide: true, maxBuffer: 1 << 24 }, (e, out, err) => (e ? rej(new Error((err || e.message).trim())) : res(out))));
 }
-async function prepareWorkspace(ag) {
+const wsCache = new Map();
+async function prepareWorkspace(ag, fast) {
+  const key = ag.id + '|' + JSON.stringify(ag.workspace);
+  const hit = wsCache.get(key);
+  if (fast && hit && now() - hit.at < 15 * 60 * 1000) return hit.info;
+  const info = await prepareWorkspaceRaw(ag);
+  wsCache.set(key, { at: now(), info });
+  return info;
+}
+async function prepareWorkspaceRaw(ag) {
   const ws = ag.workspace;
   if (ws.type === 'cloud') {
     if (!ws.repo) throw new Error('ما محدد مستودع لهذا الـ agent');
@@ -150,7 +159,7 @@ async function start(t, message, bypassOnce) {
   const runId = logRun('task ' + t.title, exe, wsInfo.cwd);
   const child = runClaude({
     exe, cwd: wsInfo.cwd, prompt, model: ag.model, resume: t.sessionId, safe: ag.safe,
-    allowPush: ag.workspace.type === 'cloud', bypassOnce, onLine: (l) => logLine(runId, l),
+    allowPush: ag.workspace.type === 'cloud', bypassOnce, mcpConfig: ag.mcp ? null : emptyMcp(), onLine: (l) => logLine(runId, l),
     onEvent: (ev) => { if (ev.type === 'result') gotResult = true; onTaskEvent(t, ev); },
     onExit: (code, stderr) => {
       logLine(runId, 'exit ' + code + (stderr ? '\nstderr: ' + stderr : ''));
@@ -312,7 +321,7 @@ function onChatEvent(ag, ev, cp) {
   if (ev.type === 'system' && ev.subtype === 'init') { ag.chat.sessionId = ev.session_id; if (ev.model) ag.chat.model = ev.model; }
   else if (ev.type === 'stream_event' && ev.event) {
     const e = ev.event;
-    if (e.type === 'content_block_delta' && e.delta && e.delta.type === 'text_delta') streamText(ag, e.delta.text);
+    if (e.type === 'content_block_delta' && e.delta && e.delta.type === 'text_delta') { markFirst(ag, cp); streamText(ag, e.delta.text); }
   } else if (ev.type === 'assistant' && ev.message) {
     for (const c of ev.message.content || []) {
       if (c.type === 'text' && c.text.trim()) {
@@ -320,7 +329,7 @@ function onChatEvent(ag, ev, cp) {
         if (!endStream(ag, txt)) ag.chat.messages.push({ role: 'agent', text: txt, ts: now() });
         cp.lastText = txt;
       } else if (c.type === 'tool_use' && c.name !== 'TodoWrite') {
-        endStream(ag);
+        markFirst(ag, cp); endStream(ag);
         ag.chat.messages.push({ role: 'tool', text: describeTool(c.name, c.input), ts: now() });
       }
     }
@@ -329,7 +338,8 @@ function onChatEvent(ag, ev, cp) {
     ag.chat.sessionId = ev.session_id || ag.chat.sessionId; addUsage(ev.usage);
     const res = String(ev.result || '').replace(WAIT_MARK, '').trim();
     checkLogin(res, ev.is_error);
-    if (ev.is_error) ag.chat.messages.push({ role: 'sys', text: res || 'صار خطأ', ts: now() });
+    clearTimeout(cp.watchdog);
+    if (ev.is_error) ag.chat.messages.push({ role: 'sys', text: res || 'صار خطأ', ts: now(), retry: true });
     else if (res && res !== cp.lastText) ag.chat.messages.push({ role: 'agent', text: res, ts: now() });
     cp.lastText = '';
     ag.chat.running = false;
@@ -341,52 +351,51 @@ function onChatEvent(ag, ev, cp) {
   changed();
 }
 
+function markFirst(ag, cp) {
+  if (cp.firstToken || !cp.turnStart) return;
+  cp.firstToken = true; clearTimeout(cp.watchdog);
+  ag.chat.lastLatency = now() - cp.turnStart;
+  logLine(cp.runId, 'first token after ' + ag.chat.lastLatency + 'ms');
+}
 function armIdle(ag) {
   const cp = chatProcs.get(ag.id); if (!cp) return;
   clearTimeout(cp.idleT);
   cp.idleT = setTimeout(() => killChat(ag.id), 20 * 60 * 1000);
 }
 
-async function sendChat(ag, text, queued) {
-  const waiting = state.tasks.find((t) => t.agentId === ag.id && t.status === 'waiting' && t.sessionId);
-  if (!queued && waiting) { ag.chat.messages.push({ role: 'me', text, ts: now() }); waiting.replyToChat = true; enqueue(waiting, text, false); return; }
-  if (!queued) ag.chat.messages.push({ role: 'me', text, ts: now() });
-  if (ag.chat.running) { ag.chat.queue = (ag.chat.queue || []).concat(text); return changed(); }
+function emptyMcp() {
+  const f = path.join(app.getPath('userData'), 'empty-mcp.json');
+  if (!fs.existsSync(f)) fs.writeFileSync(f, '{"mcpServers":{}}');
+  return f;
+}
+
+// يشغّل Claude Code ويخليه جاهز ينتظر رسائل (بدون ما يدز شي)
+async function spawnChat(ag) {
   const exe = resolveClaude(state.settings.claudePath);
-  if (!exe) { ag.chat.messages.push({ role: 'sys', text: 'ما لگيت Claude Code على الحاسبة. حدد مكانه من الإعدادات.', ts: now() }); return changed(); }
-  ag.chat.running = true; changed();
-  let cp = chatProcs.get(ag.id);
-  if (cp && cp.child.exitCode === null && cp.child.send) {
-    clearTimeout(cp.idleT);
-    cp.child.send(text);
-    return;
-  }
-  let wsInfo;
-  try { wsInfo = await prepareWorkspace(ag); } catch (e) { ag.chat.running = false; ag.chat.messages.push({ role: 'sys', text: 'مشكلة بمكان الشغل: ' + e.message, ts: now() }); return changed(); }
-  const prompt = ag.chat.sessionId ? text : instructions(ag, wsInfo) + '\n[محادثة]\n' + text;
-  const runId = logRun('chat ' + ag.name + (persistentBroken ? '' : ' (live)'), exe, wsInfo.cwd);
-  cp = { gotEvent: false, lastText: '', startedAt: now() };
-  const watchdog = setTimeout(() => {
-    if (!cp.gotEvent && ag.chat.running) { ag.chat.messages.push({ role: 'sys', text: 'صارت دقيقة وClaude Code بعده ما بدأ يرد. إذا بقى هيج اضغط إيقاف وافتح سجل التشغيل من الإعدادات.', ts: now() }); changed(); }
-  }, 60000);
+  if (!exe) throw new Error('ما لگيت Claude Code على الحاسبة. حدد مكانه من الإعدادات.');
+  const wsInfo = await prepareWorkspace(ag, true);
+  const existing = chatProcs.get(ag.id);
+  if (existing && existing.child.exitCode === null) return existing;
   const persistent = !persistentBroken;
+  const runId = logRun('chat ' + ag.name + (persistent ? ' (live)' : ''), exe, wsInfo.cwd);
+  const cp = { gotEvent: false, lastText: '', startedAt: now(), wsInfo, persistent, runId, pending: [] };
   const child = runClaude({
-    exe, cwd: wsInfo.cwd, prompt, model: ag.model, resume: ag.chat.sessionId, safe: ag.safe, allowPush: ag.workspace.type === 'cloud', persistent,
+    exe, cwd: wsInfo.cwd, prompt: null, model: ag.model, resume: ag.chat.sessionId, safe: ag.safe,
+    allowPush: ag.workspace.type === 'cloud', persistent, mcpConfig: ag.mcp ? null : emptyMcp(),
     onLine: (l) => logLine(runId, l),
-    onEvent: (ev) => { clearTimeout(watchdog); onChatEvent(ag, ev, cp); },
+    onEvent: (ev) => onChatEvent(ag, ev, cp),
     onExit: (code, stderr) => {
-      clearTimeout(watchdog);
+      clearTimeout(cp.watchdog);
       logLine(runId, 'exit ' + code + (stderr ? '\nstderr: ' + stderr : ''));
       if (chatProcs.get(ag.id) === cp) chatProcs.delete(ag.id);
       procs.delete('c:' + ag.id);
       const wasRunning = ag.chat.running;
       ag.chat.running = false; endStream(ag);
-      if (persistent && !cp.gotEvent && code !== 0 && code !== null) {
+      if (persistent && !cp.gotEvent && code !== 0 && code !== null && cp.lastSent) {
         persistentBroken = true; logLine(runId, 'live mode not supported, falling back');
-        ag.chat.messages.pop(); // نعيد إرسال نفس الرسالة
-        changed(); sendChat(ag, text); return;
+        changed(); sendChat(ag, cp.lastSent, true); return;
       }
-      if (wasRunning && code && code !== 0) ag.chat.messages.push({ role: 'sys', text: (stderr || 'Claude Code وكف بخطأ (' + code + ')').trim().slice(-500), ts: now() });
+      if (wasRunning && code && code !== 0) ag.chat.messages.push({ role: 'sys', text: (stderr || 'Claude Code وكف بخطأ (' + code + ')').trim().slice(-500), ts: now(), retry: true });
       const q = ag.chat.queue || []; ag.chat.queue = [];
       changed();
       if (q.length) sendChat(ag, q.join('\n'), true);
@@ -395,6 +404,37 @@ async function sendChat(ag, text, queued) {
   cp.child = child;
   if (persistent) chatProcs.set(ag.id, cp);
   procs.set('c:' + ag.id, child);
+  armIdle(ag);
+  return cp;
+}
+
+async function warmChat(ag) {
+  if (persistentBroken || ag.chat.running) return;
+  const cp = chatProcs.get(ag.id);
+  if (cp && cp.child.exitCode === null) { armIdle(ag); return; }
+  try { await spawnChat(ag); } catch {}
+}
+
+async function sendChat(ag, text, queued) {
+  const waiting = state.tasks.find((t) => t.agentId === ag.id && t.status === 'waiting' && t.sessionId);
+  if (!queued && waiting) { ag.chat.messages.push({ role: 'me', text, ts: now() }); waiting.replyToChat = true; enqueue(waiting, text, false); return; }
+  if (!queued) ag.chat.messages.push({ role: 'me', text, ts: now() });
+  if (ag.chat.running) { ag.chat.queue = (ag.chat.queue || []).concat(text); return changed(); }
+  ag.chat.running = true; ag.chat.turnStartedAt = now(); changed();
+  let cp;
+  try { cp = await spawnChat(ag); }
+  catch (e) { ag.chat.running = false; ag.chat.messages.push({ role: 'sys', text: e.message, ts: now() }); return changed(); }
+  clearTimeout(cp.idleT);
+  const prompt = ag.chat.sessionId || cp.introduced ? text : instructions(ag, cp.wsInfo) + '\n[محادثة]\n' + text;
+  cp.introduced = true;
+  cp.lastSent = text;
+  cp.turnStart = now(); cp.firstToken = false;
+  clearTimeout(cp.watchdog);
+  cp.watchdog = setTimeout(() => {
+    if (ag.chat.running && !cp.firstToken) { ag.chat.messages.push({ role: 'sys', text: 'صارت دقيقة وما بدأ يرد. إذا بقى هيج اضغط إيقاف وجرّب مرة ثانية، أو افتح سجل التشغيل من الإعدادات.', ts: now() }); changed(); }
+  }, 60000);
+  if (cp.persistent) cp.child.send(prompt);
+  else { try { cp.child.stdin.end(prompt, 'utf8'); } catch {} }
 }
 
 function checkLogin(text, isErr) {
@@ -447,7 +487,7 @@ const actions = {
   deleteTask: ({ id }) => { const t = taskById(id); if (t) { stopTask(t); state.tasks = state.tasks.filter((x) => x.id !== id); changed(); } },
   saveAgent: ({ agent }) => {
     const i = state.agents.findIndex((a) => a.id === agent.id);
-    if (i >= 0) { state.agents[i] = { ...state.agents[i], ...agent, chat: state.agents[i].chat }; if (agent.model || agent.personality || agent.workspace || agent.safe !== undefined) killChat(agent.id); } changed();
+    if (i >= 0) { state.agents[i] = { ...state.agents[i], ...agent, chat: state.agents[i].chat }; if (agent.model || agent.personality || agent.workspace || agent.safe !== undefined || agent.mcp !== undefined) killChat(agent.id); } changed();
   },
   addAgent: () => {
     const id = 'agent-' + uid();
@@ -469,6 +509,11 @@ const actions = {
     if (r.canceled || !r.filePaths[0]) return;
     const ag = agentById(id); if (ag) { ag.workspace.folder = r.filePaths[0]; changed(); }
   },
+  warmChat: ({ id }) => { const ag = agentById(id); if (ag) warmChat(ag); },
+  retryChat: ({ id }) => { const ag = agentById(id); if (!ag) return; const last = [...ag.chat.messages].reverse().find((m) => m.role === 'me'); ag.chat.messages = ag.chat.messages.filter((m) => !(m.role === 'sys' && m.retry)); if (last) sendChat(ag, last.text, true); changed(); },
+  pickFiles: async () => { const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] }); return r.canceled ? [] : r.filePaths; },
+  copyText: ({ text }) => { require('electron').clipboard.writeText(String(text || '')); },
+  makeShortcut: () => makeShortcuts(true),
   sendChat: ({ id, text }) => { const ag = agentById(id); if (ag && text.trim()) sendChat(ag, text.trim()); },
   stopChat: ({ id }) => { const ag = agentById(id); killChat(id); const c = procs.get('c:' + id); if (c) killTree(c); if (ag) { ag.chat.running = false; ag.chat.queue = []; endStream(ag); changed(); } },
   newChat: ({ id }) => { killChat(id); const ag = agentById(id); if (ag) { ag.chat = { sessionId: null, messages: [] }; changed(); } },
@@ -520,6 +565,22 @@ ipcMain.handle('act', async (_e, name, payload) => {
   return fn(payload || {});
 });
 
+function makeShortcuts(force) {
+  if (process.platform !== 'win32' || !app.isPackaged) return { ok: false, text: 'بس على الوندوز' };
+  try {
+    const exe = process.execPath;
+    const ico = path.join(path.dirname(exe), 'icon.ico');
+    const opts = { target: exe, cwd: path.dirname(exe), description: 'المكتب', appUserModelId: 'com.mustafa.almaktab', icon: fs.existsSync(ico) ? ico : exe, iconIndex: 0 };
+    const places = [path.join(app.getPath('desktop'), 'المكتب.lnk'), path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'المكتب.lnk')];
+    let made = 0;
+    for (const p of places) {
+      if (force || !fs.existsSync(p)) { if (shell.writeShortcutLink(p, fs.existsSync(p) ? 'replace' : 'create', opts)) made++; }
+    }
+    state.settings.shortcutsDone = true; changed();
+    return { ok: true, text: made ? 'سويت الاختصار على سطح المكتب وبقائمة Start' : 'الاختصار موجود' };
+  } catch (e) { return { ok: false, text: e.message }; }
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1400, height: 900, minWidth: 900, minHeight: 600,
@@ -538,6 +599,7 @@ else {
   app.whenReady().then(() => {
     if (process.platform === 'win32') app.setAppUserModelId('com.mustafa.almaktab');
     load(); createWindow(); schedule();
+    if (!state.settings.shortcutsDone) makeShortcuts(false);
   });
   app.on('before-quit', () => {
     for (const id of [...chatProcs.keys()]) killChat(id);

@@ -66,6 +66,7 @@ function runClaude(opts) {
   const args = ['-p', '--output-format', 'stream-json', '--verbose'];
   if (opts.persistent) args.push('--input-format', 'stream-json', '--include-partial-messages');
   if (opts.model) args.push('--model', opts.model);
+  if (opts.mcpConfig) args.push('--strict-mcp-config', '--mcp-config', opts.mcpConfig);
   if (opts.resume) args.push('--resume', opts.resume);
   if (opts.bypassOnce || !opts.safe) {
     args.push('--permission-mode', 'bypassPermissions');
@@ -116,7 +117,7 @@ function runClaude(opts) {
       return true;
     };
     if (opts.prompt) child.send(opts.prompt);
-  } else child.stdin.end(opts.prompt, 'utf8');
+  } else if (opts.prompt != null) child.stdin.end(opts.prompt, 'utf8');
   return child;
 }
 
