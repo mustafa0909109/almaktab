@@ -3,7 +3,7 @@
   'use strict';
   const api = window.office;
   let S = null; // الحالة من main
-  const ui = { pendingChain: null, chainVer: 0, view: 'ops', filter: 'all', drafts: {}, modal: null, chainId: null, stepId: null, settingsMsg: null, agentDraft: null };
+  const ui = { opsMode: (function () { try { return localStorage.getItem('opsMode') || 'scene'; } catch { return 'scene'; } })(), pendingChain: null, chainVer: 0, view: 'ops', filter: 'all', drafts: {}, modal: null, chainId: null, stepId: null, settingsMsg: null, agentDraft: null };
 
   const $app = document.getElementById('app');
   const $modal = document.getElementById('modal-root');
@@ -57,6 +57,113 @@
     return { task: last || null, status: 'idle' };
   }
 
+
+  // ---------- المكتب (المشهد) ----------
+  const LOOKS = { 'medmax-dev': 'glasses', 'medmax-editor': 'headphones', assistant: 'bun', 'my-dev': 'cap' };
+  const LOOK_ORDER = ['glasses', 'headphones', 'bun', 'cap', 'plain', 'curly'];
+  const SHIRT = { blue: ['#2D5FC8', '#1E4FB8'], amber: ['#D97706', '#B45309'], green: ['#1F9450', '#15803D'], purple: ['#6B4FC8', '#5B3FB0'], teal: ['#0F6A66', '#0B5450'], gray: ['#2F3A3E', '#1F272A'] };
+  const HAIR = ['#2A211C', '#3B2A20', '#1A1B1E', '#4A3426'];
+  const W = 1200, H = 680;
+  const Office = {
+    root: null, els: {}, lastPos: {},
+    mount(slot) {
+      this.els = {}; this.lastPos = {};
+      slot.innerHTML = `<div class="office" id="office"><div class="office-stage" id="office-stage">
+        <div class="o-wall"></div>
+        <div class="o-window" style="right:100px"></div><div class="o-window" style="right:380px"></div>
+        <div class="o-sign">المكتب</div>
+        <div class="o-clock"><i class="h"></i><i class="m"></i></div>
+        <div class="o-floor"></div>
+        <div class="o-rug"></div>
+        <div class="o-lounge-label">الاستراحة</div>
+        <div class="o-sofa"><i></i></div>
+        <div class="o-coffee"><i></i><b></b></div>
+        <div class="o-plant" style="left:30px;top:150px"></div>
+        <div class="o-plant" style="right:24px;top:560px"></div>
+        <div class="o-shelf"><i></i><i></i><i></i><i></i><i></i></div>
+        <div id="o-layer"></div>
+      </div></div>`;
+      this.root = slot.querySelector('#office');
+      const fit = () => { if (!this.root || !this.root.isConnected) return window.removeEventListener('resize', fit); const sc = this.root.clientWidth / W; this.root.style.height = H * sc + 'px'; this.root.querySelector('#office-stage').style.transform = `scale(${sc})`; };
+      window.addEventListener('resize', fit); requestAnimationFrame(fit); setTimeout(fit, 50);
+      this.fit = fit;
+    },
+    deskSlot(i, n) {
+      const cols = n <= 4 ? 2 : 3, row = Math.floor(i / cols), col = i % cols;
+      const areaRight = 60, areaW = 760, colW = areaW / cols;
+      const x = W - areaRight - colW * col - colW / 2; // يمين لليسار
+      const y = 300 + row * 200;
+      return { x, y, row };
+    },
+    loungeSpot(k) {
+      const spots = [{ x: 150, y: 330 }, { x: 250, y: 335 }, { x: 110, y: 470 }, { x: 290, y: 480 }, { x: 200, y: 560 }, { x: 330, y: 580 }];
+      return spots[k % spots.length];
+    },
+    personHtml(a, i) {
+      const look = LOOKS[a.id] || LOOK_ORDER[i % LOOK_ORDER.length];
+      const sh = SHIRT[a.color] || SHIRT.gray, hair = HAIR[i % HAIR.length];
+      return `<div class="p-chair" style="background:${sh[1]}"></div><div class="p-body" style="background:${sh[0]}"><i class="collar" style="border-top-color:${sh[1]}"></i><i class="arm l" style="background:${sh[0]}"></i><i class="arm r" style="background:${sh[0]}"></i></div>
+        <div class="p-head"><i class="hair ${look}" style="background:${look === 'cap' ? sh[1] : hair}"></i>${look === 'bun' ? `<i class="bun" style="background:${hair}"></i>` : ''}<i class="eye l"></i><i class="eye r"></i><i class="mouth"></i>${look === 'glasses' || look === 'bun' ? '<i class="glasses"></i>' : ''}${look === 'headphones' ? '<i class="phones"></i>' : ''}${look === 'cap' ? `<i class="visor" style="background:${sh[1]}"></i>` : ''}</div>
+        <div class="p-legs"><i></i><i></i></div>`;
+    },
+    update() {
+      if (!this.root || !this.root.isConnected) return;
+      const layer = this.root.querySelector('#o-layer');
+      const n = S.agents.length; let lounge = 0;
+      const seen = new Set();
+      S.agents.forEach((a, i) => {
+        seen.add(a.id);
+        let e = this.els[a.id];
+        if (!e) {
+          const desk = document.createElement('button'); desk.className = 'o-desk'; desk.dataset.go = 'agent:' + a.id;
+          const person = document.createElement('div'); person.className = 'o-person';
+          person.dataset.go = 'agent:' + a.id;
+          layer.appendChild(desk); layer.appendChild(person);
+          e = this.els[a.id] = { desk, person, key: '' };
+        }
+        const { task: t, status } = agentState(a);
+        const slot = this.deskSlot(i, n);
+        e.desk.style.left = slot.x - 110 + 'px'; e.desk.style.top = slot.y + 'px';
+        e.desk.setAttribute('aria-label', a.name);
+        const sh = SHIRT[a.color] || SHIRT.gray;
+        const screen = status === 'running' || status === 'chat' ? 'on' : status === 'waiting' ? 'wait' : status === 'error' ? 'err' : '';
+        e.desk.innerHTML = `<div class="d-top"></div><div class="d-front"></div>
+          <div class="d-laptop ${screen}"><i></i></div><div class="d-mug"></div>
+          <div class="d-plate">${a.avatar ? `<img src="${esc(a.avatar)}" alt="">` : ''}<span>${esc(a.name)}</span></div>`;
+        const atDesk = status !== 'idle';
+        const pos = atDesk ? { x: slot.x, y: slot.y - 34 } : this.loungeSpot(lounge++);
+        const posKey = pos.x + ',' + pos.y;
+        const prev = this.lastPos[a.id];
+        if (e.key !== a.id + i + a.color) { e.person.innerHTML = `<div class="p-wrap">${this.personHtml(a, i)}</div><div class="p-bubble"></div>`; e.key = a.id + i + a.color; }
+        if (prev !== posKey) {
+          if (prev) { e.person.classList.add('walking'); clearTimeout(e.walkT); e.walkT = setTimeout(() => e.person.classList.remove('walking'), 2600); }
+          const [px] = (prev || posKey).split(',').map(Number);
+          e.person.classList.toggle('face-left', pos.x < px);
+          this.lastPos[a.id] = posKey;
+        }
+        e.person.style.transform = `translate(${pos.x - 40}px, ${pos.y - 60}px)`;
+        e.person.style.zIndex = atDesk ? 2 + slot.row * 10 : 1000 + Math.round(pos.y);
+        e.desk.style.zIndex = 3 + slot.row * 10;
+        e.person.className = 'o-person ps-' + status + (atDesk ? ' seated' : ' standing') + (e.person.classList.contains('walking') ? ' walking' : '') + (e.person.classList.contains('face-left') ? ' face-left' : '');
+        let bubble = '';
+        if (status === 'running') {
+          const cur = t.todos && t.todos.find((x) => x.status === 'in_progress');
+          bubble = cur ? cur.active || cur.text : lastTool(t) || 'يشتغل…';
+          const pct = t.todos && t.todos.length ? Math.round(100 * t.todos.filter((x) => x.status === 'completed').length / t.todos.length) : null;
+          if (pct != null) bubble += ` · ${ar(pct)}٪`;
+        } else if (status === 'waiting') bubble = t.waitReason === 'permission' ? 'يحتاج موافقتك!' : 'عندي سؤال!';
+        else if (status === 'error') bubble = 'صار خطأ!';
+        else if (status === 'queued') bubble = 'بالدور…';
+        else if (status === 'chat') bubble = 'يكتبلك…';
+        const b = e.person.querySelector('.p-bubble');
+        b.textContent = bubble; b.style.display = bubble ? '' : 'none';
+        e.person.title = a.name + (t ? ' — ' + t.title : '');
+      });
+      for (const id of Object.keys(this.els)) if (!seen.has(id)) { this.els[id].desk.remove(); this.els[id].person.remove(); delete this.els[id]; }
+      if (this.fit) this.fit();
+    }
+  };
+
   // ---------- الرسم ----------
   function render() {
     if (!S) return;
@@ -66,7 +173,20 @@
     const scrollers = {};
     document.querySelectorAll('[data-keep-scroll]').forEach((el) => (scrollers[el.dataset.keepScroll] = { top: el.scrollTop, bottom: el.scrollHeight - el.scrollTop - el.clientHeight < 40 }));
 
-    $app.innerHTML = `<div class="shell">${nav()}<main class="main" data-keep-scroll="main">${view()}</main></div>`;
+    if (!document.getElementById('main')) $app.innerHTML = '<div class="shell"><nav id="nav"></nav><main id="main" class="main" data-keep-scroll="main"></main></div>';
+    const navEl = document.getElementById('nav');
+    navEl.outerHTML = nav();
+    const mainEl = document.getElementById('main');
+    const sceneMode = ui.view === 'ops' && ui.opsMode !== 'cards';
+    if (sceneMode && mainEl.dataset.mode === 'scene') {
+      document.getElementById('ops-top').innerHTML = opsTop();
+      document.getElementById('ops-events').innerHTML = opsEvents();
+    } else {
+      mainEl.innerHTML = view();
+      mainEl.dataset.mode = sceneMode ? 'scene' : '';
+      if (sceneMode) Office.mount(document.getElementById('scene-slot'));
+    }
+    if (sceneMode) Office.update();
     $modal.innerHTML = ui.modal ? modal() : '';
 
     document.querySelectorAll('[data-keep-scroll]').forEach((el) => {
@@ -88,7 +208,7 @@
       const dot = st === 'running' || st === 'chat' ? 'var(--blue)' : st === 'waiting' ? '#D97706' : st === 'error' ? 'var(--red)' : 'transparent';
       return `<button class="item agent-link ${ui.view === 'agent:' + a.id ? 'on' : ''}" data-go="agent:${esc(a.id)}">${avatar(a)}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.name)}</span><span class="dot" style="background:${dot}"></span></button>`;
     }).join('');
-    return `<nav class="nav" aria-label="القائمة">
+    return `<nav id="nav" class="nav" aria-label="القائمة">
       <div class="brand"><div class="logo">م</div><b>المكتب</b></div>
       ${item('ops', 'غرفة العمليات' + (waitingCount ? ` <span class="pill st-wait" style="margin-inline-start:auto;padding:0 8px">${ar(waitingCount)}</span>` : ''), icon.ops)}
       ${item('tasks', 'التاسكات', icon.tasks)}
@@ -125,7 +245,7 @@
   const loginBanner = () => S.needsLogin ? `<div class="banner"><span>Claude Code على حاسبتك مو مسجّل دخول. اضغط "سجّل دخول"، تنفتح نافذة، اكتب بيها <b class="mono">/login</b> وكمّل تسجيل الدخول بحسابك، وبعدها سكّرها وارجع هنا.</span><span class="row"><button class="btn sm dark" data-act="openLogin">سجّل دخول</button><button class="btn sm" data-act="loginDone">سوّيتها</button></span></div>` : '';
   
   // ---------- غرفة العمليات ----------
-  function viewOps() {
+  function opsTop() {
     const sts = S.agents.map(agentState);
     const c = (k) => sts.filter((x) => x.status === k).length;
     const parts = [];
@@ -135,19 +255,24 @@
     if (c('queued')) parts.push(ar(c('queued')) + ' بالدور');
     const u = S.usage[new Date().toISOString().slice(0, 10)] || { input: 0, output: 0, runs: 0 };
     const banner = !S.exeFound ? `<div class="banner"><span>ما لگيت Claude Code على هاي الحاسبة. لازم يكون منصّب وانت داخل بحسابك.</span><button class="btn sm" data-go="settings">الإعدادات</button></div>` : '';
+    const mode = ui.opsMode === 'cards' ? 'cards' : 'scene';
     return `${banner}${loginBanner()}
     <header class="head">
       <div><h1>غرفة العمليات</h1><div class="sub">${parts.join(' · ') || 'الكل فاضي هسه'}</div></div>
       <div class="row">
+        <div class="seg" style="grid-template-columns:1fr 1fr;width:200px"><button type="button" class="${mode === 'scene' ? 'on' : ''}" data-opsmode="scene">المكتب</button><button type="button" class="${mode === 'cards' ? 'on' : ''}" data-opsmode="cards">الكروت</button></div>
         <div class="card usage"><div class="t"><span>استهلاك اليوم</span><span class="mono">${fmtNum(u.input + u.output)} tokens</span></div>
           <div class="t" style="margin-top:4px"><span>عدد التشغيلات</span><span>${ar(u.runs)}</span></div></div>
         <button class="btn pri" data-act="quickAdd">+ تاسك جديد</button>
       </div>
-    </header>
-    <section class="grid2">${S.agents.map(agentCard).join('')}</section>
-    <section class="card events"><h2>آخر الأحداث</h2>
-      ${S.events.slice(0, 12).map((e) => `<div class="ev"><time>${esc(time(e.ts))}</time><span>${esc(e.text)}</span></div>`).join('') || '<div class="empty">بعد ماكو أحداث</div>'}
-    </section>`;
+    </header>`;
+  }
+  function opsEvents() {
+    return `<h2>آخر الأحداث</h2>${S.events.slice(0, 12).map((e) => `<div class="ev"><time>${esc(time(e.ts))}</time><span>${esc(e.text)}</span></div>`).join('') || '<div class="empty">بعد ماكو أحداث</div>'}`;
+  }
+  function viewOps() {
+    const middle = ui.opsMode === 'cards' ? `<section class="grid2">${S.agents.map(agentCard).join('')}</section>` : `<section class="card scene-card"><div id="scene-slot"></div></section>`;
+    return `<div id="ops-top" style="display:flex;flex-direction:column;gap:16px">${opsTop()}</div>${middle}<section class="card events" id="ops-events">${opsEvents()}</section>`;
   }
 
   function stepsHtml(t, max) {
@@ -527,7 +652,8 @@
     const t = e.target;
     if (t.classList && t.classList.contains('modal-bg')) { ui.modal = null; return render(); }
     const go = t.closest('[data-go]');
-    if (go) { ui.view = go.dataset.go; ui.modal = null; ui.settingsMsg = null; if (!ui.view.startsWith('agent:')) ui.agentDraft = null; return render(); }
+    if (go) { document.getElementById('main') && (document.getElementById('main').dataset.mode = 'x'); ui.view = go.dataset.go; ui.modal = null; ui.settingsMsg = null; if (!ui.view.startsWith('agent:')) ui.agentDraft = null; return render(); }
+    const om = t.closest('[data-opsmode]'); if (om) { ui.opsMode = om.dataset.opsmode; try { localStorage.setItem('opsMode', ui.opsMode); } catch {} document.getElementById('main').dataset.mode = 'x'; return render(); }
     const fl = t.closest('[data-filter]'); if (fl) { ui.filter = fl.dataset.filter; return render(); }
     const ch = t.closest('[data-chain]'); if (ch) { ui.chainId = ch.dataset.chain; ui.stepId = null; ui.pendingChain = null; return render(); }
     const stp = t.closest('[data-step]:not([data-act])'); if (stp) { ui.stepId = stp.dataset.step; return render(); }
