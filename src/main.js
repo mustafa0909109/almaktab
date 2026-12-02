@@ -2,7 +2,8 @@ const { app, BrowserWindow, ipcMain, dialog, nativeImage, shell, Notification } 
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
-const { resolveClaude, runClaude, killTree, claudeVersion, describeTool } = require('./claude');
+const { resolveClaude, runClaude, killTree, claudeVersion, claudeProbe, describeTool } = require('./claude');
+const { safeStorage } = require('electron');
 
 const WAIT_MARK = '[ينتظر_ردك]';
 let win;
@@ -68,7 +69,9 @@ function changed() {
 const UPD = (global.__almaktab && global.__almaktab.updater) || null;
 if (UPD) UPD.onChange = () => { if (!sendTimer) sendTimer = setTimeout(() => { sendTimer = null; push(); }, 120); };
 function snapshot() {
-  return { ...state, running: [...procs.keys()], exeFound: !!resolveClaude(state.settings.claudePath), app: UPD ? { version: UPD.version, update: UPD.status } : { version: app.getVersion(), update: { state: 'idle' } } };
+  const k = onKey();
+  const settings = { ...state.settings, apiKeys: (state.settings.apiKeys || []).map(({ enc: _e, ...r }) => ({ ...r, exhausted: r.exhaustedUntil > now() })) };
+  return { ...state, settings, authNow: k ? { key: k.name, until: auth().limitUntil, mode: state.settings.keyMode || 'auto' } : null, running: [...procs.keys()], exeFound: !!resolveClaude(state.settings.claudePath), app: UPD ? { version: UPD.version, update: UPD.status } : { version: app.getVersion(), update: { state: 'idle' } } };
 }
 function push() {
   if (!win || win.isDestroyed()) return;
@@ -81,6 +84,60 @@ function event(text, agentId) {
 }
 function notify(title, body) {
   try { if (Notification.isSupported() && (!win || !win.isFocused())) new Notification({ title, body }).show(); } catch {}
+}
+
+// ---------- مفاتيح API الاحتياطية ----------
+const LIMIT_RE = /usage limit|limit reached|reached your|rate[_ -]?limit|credit balance|insufficient|quota|out of (credits|usage)|429|billing/i;
+function isLimitText(t) { return !!t && String(t).length < 600 && LIMIT_RE.test(String(t)) && !/overloaded/i.test(String(t)); }
+function enc(key) {
+  try { if (safeStorage.isEncryptionAvailable()) return { enc: safeStorage.encryptString(key).toString('base64'), safe: true }; } catch {}
+  return { enc: Buffer.from(key, 'utf8').toString('base64'), safe: false };
+}
+function dec(k) {
+  try { return k.safe ? safeStorage.decryptString(Buffer.from(k.enc, 'base64')) : Buffer.from(k.enc, 'base64').toString('utf8'); } catch { return ''; }
+}
+function auth() { if (!state.auth) state.auth = { limitUntil: 0, keyId: null }; return state.auth; }
+function keysList() { return (state.settings.apiKeys || []).filter((k) => !k.disabled); }
+function usableKey() {
+  const ks = keysList().filter((k) => !k.exhaustedUntil || k.exhaustedUntil < now());
+  const cur = ks.find((k) => k.id === auth().keyId);
+  return cur || ks[0] || null;
+}
+function onKey() {
+  const mode = state.settings.keyMode || 'auto';
+  if (mode === 'off') return null;
+  if (mode === 'always') return usableKey();
+  return auth().limitUntil > now() ? usableKey() : null;
+}
+function authEnv() {
+  const k = onKey();
+  if (!k) return { env: {}, key: null };
+  const key = dec(k);
+  if (!key) return { env: {}, key: null };
+  auth().keyId = k.id;
+  if (k.baseUrl) return { env: { ANTHROPIC_BASE_URL: k.baseUrl, ANTHROPIC_AUTH_TOKEN: key, ANTHROPIC_API_KEY: '' }, key: k };
+  return { env: { ANTHROPIC_API_KEY: key }, key: k };
+}
+function modelFor(ag, k) { return k && k.model ? k.model : ag.model; }
+// يرجع true إذا تحولنا لمفتاح ونكدر نعيد المحاولة
+function handleLimit(text, usedKey) {
+  if (!isLimitText(text)) return false;
+  const m = /\|(\d{10})/.exec(text);
+  if (usedKey) {
+    const k = (state.settings.apiKeys || []).find((x) => x.id === usedKey.id);
+    if (k) { k.exhaustedUntil = now() + 60 * 60 * 1000; event(`المفتاح "${k.name}" خلص رصيده أو وصل حده`); }
+    auth().keyId = null;
+    const next = usableKey();
+    if (!next) return false;
+    for (const id of [...chatProcs.keys()]) killChat(id);
+    event(`تحولت للمفتاح "${next.name}"`); changed(); return true;
+  }
+  if ((state.settings.keyMode || 'auto') === 'off' || !usableKey()) return false;
+  auth().limitUntil = m ? Number(m[1]) * 1000 : now() + 5 * 60 * 60 * 1000;
+  for (const id of [...chatProcs.keys()]) killChat(id);
+  const k = usableKey();
+  event(`خلص حد اشتراك Claude، تحولت لمفتاح API "${k.name}"`); notify('المكتب', 'خلص حد الاشتراك، صار يشتغل على مفتاح API');
+  changed(); return true;
 }
 
 const agentById = (id) => state.agents.find((a) => a.id === id);
@@ -175,9 +232,10 @@ async function start(t, message, bypassOnce) {
     event(`${ag.name} بدأ: ${t.title}`, ag.id);
   }
   let gotResult = false;
-  const runId = logRun('task ' + t.title, exe, wsInfo.cwd);
+  const A = authEnv(); t.usedKey = A.key ? A.key.id : null;
+  const runId = logRun('task ' + t.title + (A.key ? ' [key: ' + A.key.name + ']' : ''), exe, wsInfo.cwd);
   const child = runClaude({
-    exe, cwd: wsInfo.cwd, prompt, model: ag.model, resume: t.sessionId, safe: ag.safe,
+    exe, cwd: wsInfo.cwd, prompt, model: modelFor(ag, A.key), resume: t.sessionId, safe: ag.safe, env: A.env,
     allowPush: wsAgent.workspace.type === 'cloud', bypassOnce, mcpConfig: ag.mcp ? null : emptyMcp(), addDirs: addDirsFor(ag), onLine: (l) => logLine(runId, l),
     onEvent: (ev) => { if (ev.type === 'result') gotResult = true; onTaskEvent(t, ev); },
     onExit: (code, stderr) => {
@@ -185,6 +243,7 @@ async function start(t, message, bypassOnce) {
       procs.delete('t:' + t.id);
       if (t.status === 'running') {
         if (t.stopped) { t.status = 'stopped'; t.stopped = false; }
+        else if (!gotResult && isLimitText(stderr) && handleLimit(stderr, t.usedKey ? { id: t.usedKey } : null) && (t.limitRetry = (t.limitRetry || 0) + 1) <= 4) { t.status = 'queued'; t.queuedAt = now(); t.pendingMessage = t.sessionId ? 'كمّل من وين ما وكفت.' : null; }
         else if (!gotResult) { t.status = 'error'; t.error = (stderr || 'وكف بدون سبب واضح').trim().slice(-600); event(`${ag.name}: صار خطأ بـ "${t.title}"`, ag.id); notify(ag.name, 'صار خطأ: ' + t.title); }
       }
       t.stopped = false;
@@ -231,6 +290,12 @@ function onTaskEvent(t, ev) {
     addUsage(ev.usage);
     let res = String(ev.result || '').trim();
     checkLogin(res, ev.is_error);
+    if (isLimitText(res) && handleLimit(res, t.usedKey ? { id: t.usedKey } : null)) {
+      t.status = 'queued'; t.queuedAt = now(); t.pendingMessage = t.sessionId ? 'كمّل من وين ما وكفت.' : null; t.limitRetry = (t.limitRetry || 0) + 1;
+      addLog(t, 'tool', 'وصل حد الاستخدام، رجع يكمل على مفتاح API');
+      if (t.limitRetry > 4) { t.status = 'error'; t.error = res; }
+      changed(); return;
+    }
     const denials = Array.isArray(ev.permission_denials) ? ev.permission_denials : [];
     if (ev.is_error || (ev.subtype && ev.subtype !== 'success')) {
       t.status = 'error'; t.error = res || ev.subtype || 'خطأ';
@@ -358,6 +423,16 @@ function onChatEvent(ag, ev, cp) {
     const res = String(ev.result || '').replace(WAIT_MARK, '').trim();
     checkLogin(res, ev.is_error);
     clearTimeout(cp.watchdog);
+    if (isLimitText(res) && (cp.limitRetry || 0) < 3) {
+      const resend = cp.lastSent;
+      if (handleLimit(res, cp.usedKey ? { id: cp.usedKey } : null) && resend) {
+        endStream(ag); const last = chatMsg(ag); if (last && last.role === 'agent' && isLimitText(last.text)) ag.chat.messages.pop();
+        ag.chat.messages.push({ role: 'tool', text: 'وصل حد الاستخدام، يكمل على مفتاح API', ts: now() });
+        ag.chat.running = false; changed();
+        setTimeout(() => { sendChat(ag, resend, true); const n = chatProcs.get(ag.id); if (n) n.limitRetry = (cp.limitRetry || 0) + 1; }, 300);
+        return;
+      }
+    }
     if (ev.is_error) ag.chat.messages.push({ role: 'sys', text: res || 'صار خطأ', ts: now(), retry: true });
     else if (res && res !== cp.lastText) ag.chat.messages.push({ role: 'agent', text: res, ts: now() });
     cp.lastText = '';
@@ -423,10 +498,11 @@ async function spawnChat(ag) {
   const existing = chatProcs.get(ag.id);
   if (existing && existing.child.exitCode === null) return existing;
   const persistent = !persistentBroken;
-  const runId = logRun('chat ' + ag.name + (persistent ? ' (live)' : ''), exe, wsInfo.cwd);
-  const cp = { gotEvent: false, lastText: '', startedAt: now(), wsInfo, persistent, runId, pending: [] };
+  const A = authEnv();
+  const runId = logRun('chat ' + ag.name + (persistent ? ' (live)' : '') + (A.key ? ' [key: ' + A.key.name + ']' : ''), exe, wsInfo.cwd);
+  const cp = { gotEvent: false, lastText: '', startedAt: now(), wsInfo, persistent, runId, pending: [], usedKey: A.key ? A.key.id : null };
   const child = runClaude({
-    exe, cwd: wsInfo.cwd, prompt: null, model: ag.model, resume: ag.chat.sessionId, safe: ag.safe,
+    exe, cwd: wsInfo.cwd, prompt: null, model: modelFor(ag, A.key), resume: ag.chat.sessionId, safe: ag.safe, env: A.env,
     allowPush: ag.workspace.type === 'cloud', persistent, mcpConfig: ag.mcp ? null : emptyMcp(), addDirs: addDirsFor(ag),
     onLine: (l) => logLine(runId, l),
     onEvent: (ev) => onChatEvent(ag, ev, cp),
@@ -561,6 +637,23 @@ const actions = {
     if (r.canceled || !r.filePaths[0]) return;
     const ag = agentById(id); if (ag) { ag.workspace.folder = r.filePaths[0]; ag.workspace.type = 'local'; ag.chat.sessionId = null; killChat(id); changed(); }
   },
+  addKey: ({ name, key, baseUrl, model }) => {
+    key = String(key || '').trim(); if (!key) return { ok: false, text: 'اكتب المفتاح' };
+    const e = enc(key);
+    state.settings.apiKeys = [...(state.settings.apiKeys || []), { id: uid(), name: (name || '').trim() || 'مفتاح ' + ((state.settings.apiKeys || []).length + 1), enc: e.enc, safe: e.safe, last4: key.slice(-4), baseUrl: (baseUrl || '').trim(), model: (model || '').trim() }];
+    changed(); return { ok: true, text: e.safe ? 'انحفظ المفتاح مشفّر على حاسبتك' : 'انحفظ المفتاح (التشفير مو متوفر بهاي الحاسبة)' };
+  },
+  removeKey: ({ id }) => { state.settings.apiKeys = (state.settings.apiKeys || []).filter((k) => k.id !== id); if (auth().keyId === id) auth().keyId = null; changed(); },
+  toggleKey: ({ id }) => { const k = (state.settings.apiKeys || []).find((x) => x.id === id); if (k) { k.disabled = !k.disabled; k.exhaustedUntil = 0; } changed(); },
+  testKey: ({ id }) => new Promise((res) => {
+    const k = (state.settings.apiKeys || []).find((x) => x.id === id); const exe = resolveClaude(state.settings.claudePath);
+    if (!k || !exe) return res({ ok: false, text: 'ما لگيت Claude Code' });
+    const key = dec(k);
+    const env = k.baseUrl ? { ANTHROPIC_BASE_URL: k.baseUrl, ANTHROPIC_AUTH_TOKEN: key, ANTHROPIC_API_KEY: '' } : { ANTHROPIC_API_KEY: key };
+    claudeProbe(exe, env, k.model || 'haiku', (ok, text) => res({ ok, text: ok ? 'المفتاح شغّال: ' + text : 'ما اشتغل: ' + text }));
+  }),
+  setKeyMode: ({ mode }) => { state.settings.keyMode = mode; for (const id of [...chatProcs.keys()]) killChat(id); changed(); },
+  backToSub: () => { auth().limitUntil = 0; auth().keyId = null; for (const id of [...chatProcs.keys()]) killChat(id); event('رجع يشتغل على اشتراك Claude'); changed(); },
   warmChat: ({ id }) => { const ag = agentById(id); if (ag) warmChat(ag); },
   retryChat: ({ id }) => { const ag = agentById(id); if (!ag) return; const last = [...ag.chat.messages].reverse().find((m) => m.role === 'me'); ag.chat.messages = ag.chat.messages.filter((m) => !(m.role === 'sys' && m.retry)); if (last) sendChat(ag, last.text, true); changed(); },
   pickFiles: async () => { const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] }); return r.canceled ? [] : r.filePaths; },
@@ -609,7 +702,7 @@ const actions = {
     for (const s of c.steps) { const t = s.taskId && taskById(s.taskId); if (t && (t.status === 'running' || t.status === 'queued')) stopTask(t); }
     changed();
   },
-  saveSettings: ({ settings }) => { state.settings = { ...state.settings, ...settings }; changed(); schedule(); },
+  saveSettings: ({ settings }) => { const { apiKeys: _k, ...rest } = settings || {}; state.settings = { ...state.settings, ...rest }; changed(); schedule(); },
   testClaude: () => new Promise((res) => claudeVersion(resolveClaude(state.settings.claudePath), (err, out) => res(err ? { ok: false, text: err } : { ok: true, text: out }))),
   pickClaude: async () => {
     const r = await dialog.showOpenDialog(win, { properties: ['openFile'] });

@@ -83,7 +83,7 @@ function runClaude(opts) {
   if (opts.onLine) opts.onLine('args: ' + args.join(' '));
   const child = spawn(exe.shell ? exe.cmd : exe.cmd, exe.shell ? fullArgs.map(quoteWin) : fullArgs, {
     cwd: opts.cwd,
-    env: { ...process.env, FORCE_COLOR: '0' },
+    env: { ...process.env, FORCE_COLOR: '0', ...(opts.env || {}) },
     shell: !!exe.shell,
     windowsHide: true
   });
@@ -122,6 +122,15 @@ function runClaude(opts) {
   return child;
 }
 
+function claudeProbe(exe, env, model, cb) {
+  const child = spawn(exe.cmd, [...exe.pre, '-p', '--output-format', 'json', '--model', model || 'haiku', '--strict-mcp-config'], { env: { ...process.env, ...env }, windowsHide: true });
+  let out = '', err = '';
+  child.stdout.on('data', (d) => (out += d)); child.stderr.on('data', (d) => (err += d));
+  child.on('error', (e) => cb(false, e.message));
+  child.on('close', () => { try { const j = JSON.parse(out); cb(!j.is_error, String(j.result || '').slice(0, 300)); } catch { cb(false, (err || out).trim().slice(-300)); } });
+  child.stdin.end('رد بكلمة وحدة: تمام');
+}
+
 function claudeVersion(exe, cb) {
   if (!exe) return cb('ما لگيت Claude Code على الحاسبة');
   const child = spawn(exe.cmd, [...exe.pre, '--version'], { shell: !!exe.shell, windowsHide: true });
@@ -150,4 +159,4 @@ function describeTool(name, input) {
   }
 }
 
-module.exports = { resolveClaude, runClaude, killTree, claudeVersion, describeTool };
+module.exports = { resolveClaude, runClaude, killTree, claudeVersion, claudeProbe, describeTool };

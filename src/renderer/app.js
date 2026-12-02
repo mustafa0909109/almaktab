@@ -265,7 +265,8 @@
     const u = S.usage[new Date().toISOString().slice(0, 10)] || { input: 0, output: 0, runs: 0 };
     const banner = !S.exeFound ? `<div class="banner"><span>ما لگيت Claude Code على هاي الحاسبة. لازم يكون منصّب وانت داخل بحسابك.</span><button class="btn sm" data-go="settings">الإعدادات</button></div>` : '';
     const mode = ui.opsMode === 'cards' ? 'cards' : 'scene';
-    return `${banner}${loginBanner()}
+    const keyBanner = S.authNow ? `<div class="banner"><span>${S.authNow.mode === 'auto' ? 'اشتراك Claude وصل حده، فهسه الشغل يمشي على' : 'الشغل يمشي على'} مفتاح API "${esc(S.authNow.key)}".</span>${S.authNow.mode === 'auto' ? '<button class="btn sm" data-act="backToSub">رجّع للاشتراك</button>' : ''}</div>` : '';
+    return `${banner}${loginBanner()}${keyBanner}
     <header class="head">
       <div><h1>غرفة العمليات</h1><div class="sub">${parts.join(' · ') || 'الكل فاضي هسه'}</div></div>
       <div class="row">
@@ -627,9 +628,27 @@
         <span class="help">خليه فارغ حتى يلگاه التطبيق بنفسه. التطبيق يستخدم Claude Code اللي على حاسبتك ونفس اشتراكك.</span></div>
       <div class="row"><button class="btn dark" data-act="testClaude">افحص الاتصال</button><button class="btn" data-act="openLog">افتح سجل التشغيل</button><button class="btn" data-act="makeShortcut">اختصار على سطح المكتب</button>${S.exeFound ? '<span class="pill st-done">لگيته</span>' : '<span class="pill st-err">ما لگيته</span>'}</div>
       ${loginBanner()}
+      ${keysSection()}
       <div class="row" style="border-top:1px solid var(--line2);padding-top:16px"><span>الإصدار <span class="mono">${esc(S.app ? S.app.version : '')}</span></span><span class="muted" style="font-size:13px">${esc(updText())}</span><button class="btn sm" data-act="checkUpdate">افحص التحديثات</button></div>
       ${msg ? `<div class="${msg.ok ? 'okbox' : 'errbox'}">${esc(msg.text)}</div>` : ''}
     </section>`;
+  }
+
+  function keysSection() {
+    const st = S.settings, mode = st.keyMode || 'auto', keys = st.apiKeys || [];
+    const km = ui.keyMsg;
+    return `<div class="keys" style="border-top:1px solid var(--line2);padding-top:16px;display:flex;flex-direction:column;gap:12px">
+      <div><div style="font-size:16px;font-weight:800">مفاتيح API الاحتياطية</div><div class="help">إذا خلص حد اشتراك Claude، يتحول وحده لهالمفاتيح ويكمل نفس الشغل بدون ما يوكف، ويرجع للاشتراك من يتجدد الحد.</div></div>
+      <div class="seg" style="grid-template-columns:repeat(3,minmax(0,1fr))">${[['off', 'مطفية'], ['auto', 'لما يخلص الاشتراك'], ['always', 'دائماً']].map(([v, l]) => `<button type="button" class="${mode === v ? 'on' : ''}" data-keymode="${v}">${l}</button>`).join('')}</div>
+      ${S.authNow ? `<div class="banner"><span>هسه يشتغل على المفتاح "${esc(S.authNow.key)}"${S.authNow.until && mode === 'auto' ? ' لحد ' + esc(new Date(S.authNow.until).toLocaleTimeString('ar-IQ', { hour: 'numeric', minute: '2-digit' })) : ''}</span>${mode === 'auto' ? '<button class="btn sm" data-act="backToSub">رجّع للاشتراك</button>' : ''}</div>` : ''}
+      ${keys.map((k) => `<div class="row key-row"><span class="mono" style="font-size:13px">••••${esc(k.last4)}</span><b style="font-size:14px">${esc(k.name)}</b>${k.baseUrl ? `<span class="badge">${esc(k.baseUrl.replace(/^https?:\/\//, '').split('/')[0])}</span>` : '<span class="badge">Anthropic</span>'}${k.model ? `<span class="badge">${esc(k.model)}</span>` : ''}${k.exhausted ? '<span class="pill st-err">خلص</span>' : ''}${k.disabled ? '<span class="pill st-idle">موقف</span>' : ''}<span style="flex:1"></span><button class="btn sm" data-act="testKey" data-id="${k.id}">جرّب</button><button class="btn sm" data-act="toggleKey" data-id="${k.id}">${k.disabled ? 'فعّل' : 'وقّف'}</button><button class="btn sm danger" data-act="removeKey" data-id="${k.id}">حذف</button></div>`).join('') || '<div class="help">بعد ما ضايف أي مفتاح.</div>'}
+      <form class="card" data-form="addKey" style="padding:12px;display:flex;flex-direction:column;gap:10px;background:var(--soft)">
+        <div class="row"><input id="kName" class="inp" style="flex:1" data-draft="kName" value="${esc(draft('kName', ''))}" placeholder="اسم المفتاح (مثلاً: حساب API)"><input id="kKey" class="inp mono" type="password" style="flex:2" data-draft="kKey" value="${esc(draft('kKey', ''))}" placeholder="sk-ant-..." autocomplete="off"></div>
+        <details><summary class="help" style="cursor:pointer">مزوّد ثاني متوافق ويا Claude (اختياري)</summary><div class="row" style="margin-top:8px"><input id="kBase" class="inp mono" style="flex:2" data-draft="kBase" value="${esc(draft('kBase', ''))}" placeholder="Base URL مثل https://openrouter.ai/api"><input id="kModel" class="inp mono" style="flex:1" data-draft="kModel" value="${esc(draft('kModel', ''))}" placeholder="الموديل (اختياري)"></div></details>
+        <div class="row"><button class="btn dark" type="submit">أضف المفتاح</button><span class="help">ينحفظ مشفّر على حاسبتك، وما يطلع لأي مكان غير Claude Code.</span></div>
+      </form>
+      ${km ? `<div class="${km.ok ? 'okbox' : 'errbox'}">${esc(km.text)}</div>` : ''}
+    </div>`;
   }
 
   // ---------- الأحداث ----------
@@ -713,6 +732,9 @@
       const id = f.dataset.id, k = 'chat-' + id, text = (ui.drafts[k] || '').trim(); const files = ui.attach[k] || [];
       if (!text && !files.length) return;
       act('sendChat', { id, text, files }); ui.drafts[k] = ''; ui.attach[k] = []; clearField(k); render();
+    } else if (kind === 'addKey') {
+      const key = (ui.drafts.kKey || '').trim(); if (!key) return;
+      act('addKey', { name: ui.drafts.kName, key, baseUrl: ui.drafts.kBase, model: ui.drafts.kModel }).then((r) => { ui.keyMsg = r; ui.drafts.kKey = ''; ui.drafts.kName = ''; ui.drafts.kBase = ''; ui.drafts.kModel = ''; ['kKey', 'kName', 'kBase', 'kModel'].forEach(clearField); render(); });
     } else if (kind === 'taskReply') {
       const id = f.dataset.id, k = 'reply-' + id, text = (ui.drafts[k] || '').trim(); if (!text) return;
       act('resumeTask', { id, message: text }); ui.drafts[k] = ''; clearField(k); render();
@@ -724,6 +746,7 @@
     if (t.classList && t.classList.contains('modal-bg')) { ui.modal = null; return render(); }
     const go = t.closest('[data-go]');
     if (go) { document.getElementById('main') && (document.getElementById('main').dataset.mode = 'x'); ui.view = go.dataset.go; if (ui.view.startsWith('agent:')) act('warmChat', { id: ui.view.slice(6) }); ui.modal = null; ui.settingsMsg = null; if (!ui.view.startsWith('agent:')) ui.agentDraft = null; return render(); }
+    const kmb = t.closest('[data-keymode]'); if (kmb) { act('setKeyMode', { mode: kmb.dataset.keymode }); return; }
     const qw = t.closest('[data-qws]'); if (qw) { ui.qws = { type: qw.dataset.qws }; return render(); }
     const ua = t.closest('[data-unattach]'); if (ua) { (ui.attach[ua.dataset.unattach] || []).splice(Number(ua.dataset.i), 1); return render(); }
     const op = t.closest('[data-open]'); if (op) { act('openPath', { p: op.dataset.open }); return; }
@@ -764,6 +787,10 @@
       case 'pickClaude': return act('pickClaude');
       case 'openLog': return act('openLog');
       case 'retryChat': return act('retryChat', { id });
+      case 'testKey': { ui.keyMsg = { ok: true, text: 'دا أجرّب المفتاح…' }; render(); ui.keyMsg = await act('testKey', { id }); return render(); }
+      case 'toggleKey': return act('toggleKey', { id });
+      case 'removeKey': if (confirm('تحذف هذا المفتاح؟')) act('removeKey', { id }); return;
+      case 'backToSub': return act('backToSub');
       case 'attach': { const list = await act('pickAndAttach', { id }); const k = 'chat-' + id; ui.attach[k] = (ui.attach[k] || []).concat(list || []); render(); const el = document.getElementById(k); if (el) el.focus(); return; }
       case 'qAttach': { const ag = ui.drafts.qAgent || ui.modal.agentId || (S.agents[0] && S.agents[0].id); const list = await act('pickAndAttach', { id: ag === 'me' ? 'me' : ag }); ui.attach.quick = (ui.attach.quick || []).concat(list || []); return render(); }
       case 'qPickDir': { const d = await act('pickDir'); if (d) { ui.qws = { type: 'local', folder: d }; render(); } return; }
