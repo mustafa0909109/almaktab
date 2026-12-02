@@ -47,6 +47,7 @@ function resolveClaude(override) {
 function quoteWin(a) { return /[\s"()&|<>^]/.test(a) ? '"' + a.replace(/"/g, '\\"') + '"' : a; }
 
 function killTree(child) {
+  if (process.env.ALM_DEBUG) console.log('killTree', child.pid, new Error().stack.split('\n').slice(2,5).join(' | '));
   if (!child || child.exitCode !== null) return;
   if (isWin) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], () => {});
   else { try { child.kill('SIGTERM'); } catch {} }
@@ -63,6 +64,7 @@ const DANGER = [
  */
 function runClaude(opts) {
   const args = ['-p', '--output-format', 'stream-json', '--verbose'];
+  if (opts.persistent) args.push('--input-format', 'stream-json', '--include-partial-messages');
   if (opts.model) args.push('--model', opts.model);
   if (opts.resume) args.push('--resume', opts.resume);
   if (opts.bypassOnce || !opts.safe) {
@@ -94,18 +96,27 @@ function runClaude(opts) {
       buf = buf.slice(i + 1);
       if (!line) continue;
       if (opts.onLine) { try { const o = JSON.parse(line); opts.onLine(o.type + (o.subtype ? '/' + o.subtype : '')); } catch { opts.onLine('raw: ' + line); } }
-      try { opts.onEvent(JSON.parse(line)); } catch { /* سطر مو JSON */ }
+      let ev; try { ev = JSON.parse(line); } catch { continue; }
+      try { opts.onEvent(ev); } catch (e) { console.error('onEvent error', e); if (opts.onLine) opts.onLine('handler error: ' + (e && e.stack || e)); }
     }
   });
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
   child.on('error', (e) => { stderr += '\n' + e.message; });
-  child.on('close', (code) => {
+  child.on('close', (code, sig) => {
+    if (process.env.ALM_DEBUG) console.log('child close', code, sig, opts.persistent, new Error().stack.split('\n')[2]);
     if (buf.trim()) { try { opts.onEvent(JSON.parse(buf.trim())); } catch {} }
     opts.onExit(code, stderr);
   });
   child.stdin.on('error', () => {});
-  child.stdin.end(opts.prompt, 'utf8');
+  if (opts.persistent) {
+    child.send = (text) => {
+      if (!child.stdin.writable) return false;
+      child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, parent_tool_use_id: null, session_id: '' }) + '\n', 'utf8');
+      return true;
+    };
+    if (opts.prompt) child.send(opts.prompt);
+  } else child.stdin.end(opts.prompt, 'utf8');
   return child;
 }
 

@@ -41,7 +41,7 @@ function load() {
   try { state = JSON.parse(fs.readFileSync(dataFile, 'utf8')); } catch { state = defaultState(); }
   // أي شي كان يشتغل من قبل لا يتسكر التطبيق
   for (const t of state.tasks) if (t.status === 'running') { t.status = 'error'; t.error = 'انقطع لأن التطبيق تسكّر. اضغط "كمّل" حتى يرجع يشتغل.'; }
-  for (const ag of state.agents) { ag.chat.running = false; ag.chat.queue = []; }
+  for (const ag of state.agents) { ag.chat.running = false; ag.chat.queue = []; for (const m of ag.chat.messages) m.streaming = false; }
 }
 
 let saveTimer = null, sendTimer = null;
@@ -286,6 +286,67 @@ function afterTask(t) {
 }
 
 // ---------- المحادثة ----------
+const chatProcs = new Map(); // agentId -> { child, idleT, gotEvent }
+let persistentBroken = false;
+
+function killChat(id) {
+  if (process.env.ALM_DEBUG) console.log('killChat', id, new Error().stack.split('\n').slice(1,4).join(' | '));
+  const cp = chatProcs.get(id);
+  if (cp) { clearTimeout(cp.idleT); try { cp.child.stdin.end(); } catch {} killTree(cp.child); chatProcs.delete(id); }
+}
+
+function chatMsg(ag) { return ag.chat.messages[ag.chat.messages.length - 1]; }
+function streamText(ag, delta) {
+  let m = chatMsg(ag);
+  if (!m || m.role !== 'agent' || !m.streaming) { m = { role: 'agent', text: '', ts: now(), streaming: true }; ag.chat.messages.push(m); }
+  m.text += delta;
+}
+function endStream(ag, finalText) {
+  const m = chatMsg(ag);
+  if (m && m.role === 'agent' && m.streaming) { m.streaming = false; if (finalText != null) m.text = finalText; return true; }
+  return false;
+}
+
+function onChatEvent(ag, ev, cp) {
+  cp.gotEvent = true;
+  if (ev.type === 'system' && ev.subtype === 'init') { ag.chat.sessionId = ev.session_id; if (ev.model) ag.chat.model = ev.model; }
+  else if (ev.type === 'stream_event' && ev.event) {
+    const e = ev.event;
+    if (e.type === 'content_block_delta' && e.delta && e.delta.type === 'text_delta') streamText(ag, e.delta.text);
+  } else if (ev.type === 'assistant' && ev.message) {
+    for (const c of ev.message.content || []) {
+      if (c.type === 'text' && c.text.trim()) {
+        const txt = c.text.replace(WAIT_MARK, '').trim();
+        if (!endStream(ag, txt)) ag.chat.messages.push({ role: 'agent', text: txt, ts: now() });
+        cp.lastText = txt;
+      } else if (c.type === 'tool_use' && c.name !== 'TodoWrite') {
+        endStream(ag);
+        ag.chat.messages.push({ role: 'tool', text: describeTool(c.name, c.input), ts: now() });
+      }
+    }
+  } else if (ev.type === 'result') {
+    endStream(ag);
+    ag.chat.sessionId = ev.session_id || ag.chat.sessionId; addUsage(ev.usage);
+    const res = String(ev.result || '').replace(WAIT_MARK, '').trim();
+    checkLogin(res, ev.is_error);
+    if (ev.is_error) ag.chat.messages.push({ role: 'sys', text: res || 'صار خطأ', ts: now() });
+    else if (res && res !== cp.lastText) ag.chat.messages.push({ role: 'agent', text: res, ts: now() });
+    cp.lastText = '';
+    ag.chat.running = false;
+    if (ag.chat.messages.length > 300) ag.chat.messages = ag.chat.messages.slice(-300);
+    const q = ag.chat.queue || []; ag.chat.queue = [];
+    if (q.length) setImmediate(() => sendChat(ag, q.join('\n'), true));
+    else armIdle(ag);
+  }
+  changed();
+}
+
+function armIdle(ag) {
+  const cp = chatProcs.get(ag.id); if (!cp) return;
+  clearTimeout(cp.idleT);
+  cp.idleT = setTimeout(() => killChat(ag.id), 20 * 60 * 1000);
+}
+
 async function sendChat(ag, text, queued) {
   const waiting = state.tasks.find((t) => t.agentId === ag.id && t.status === 'waiting' && t.sessionId);
   if (!queued && waiting) { ag.chat.messages.push({ role: 'me', text, ts: now() }); waiting.replyToChat = true; enqueue(waiting, text, false); return; }
@@ -293,46 +354,46 @@ async function sendChat(ag, text, queued) {
   if (ag.chat.running) { ag.chat.queue = (ag.chat.queue || []).concat(text); return changed(); }
   const exe = resolveClaude(state.settings.claudePath);
   if (!exe) { ag.chat.messages.push({ role: 'sys', text: 'ما لگيت Claude Code على الحاسبة. حدد مكانه من الإعدادات.', ts: now() }); return changed(); }
-  ag.chat.running = true; ag.chat.startedAt = now(); changed();
+  ag.chat.running = true; changed();
+  let cp = chatProcs.get(ag.id);
+  if (cp && cp.child.exitCode === null && cp.child.send) {
+    clearTimeout(cp.idleT);
+    cp.child.send(text);
+    return;
+  }
   let wsInfo;
   try { wsInfo = await prepareWorkspace(ag); } catch (e) { ag.chat.running = false; ag.chat.messages.push({ role: 'sys', text: 'مشكلة بمكان الشغل: ' + e.message, ts: now() }); return changed(); }
   const prompt = ag.chat.sessionId ? text : instructions(ag, wsInfo) + '\n[محادثة]\n' + text;
-  let gotEvent = false, lastText = '';
-  const runId = logRun('chat ' + ag.name, exe, wsInfo.cwd);
+  const runId = logRun('chat ' + ag.name + (persistentBroken ? '' : ' (live)'), exe, wsInfo.cwd);
+  cp = { gotEvent: false, lastText: '', startedAt: now() };
   const watchdog = setTimeout(() => {
-    if (!gotEvent && ag.chat.running) { ag.chat.messages.push({ role: 'sys', text: 'صارت دقيقة وClaude Code بعده ما بدأ يرد. إذا بقى هيج اضغط إيقاف وافتح سجل التشغيل من الإعدادات.', ts: now() }); changed(); }
+    if (!cp.gotEvent && ag.chat.running) { ag.chat.messages.push({ role: 'sys', text: 'صارت دقيقة وClaude Code بعده ما بدأ يرد. إذا بقى هيج اضغط إيقاف وافتح سجل التشغيل من الإعدادات.', ts: now() }); changed(); }
   }, 60000);
+  const persistent = !persistentBroken;
   const child = runClaude({
-    exe, cwd: wsInfo.cwd, prompt, model: ag.model, resume: ag.chat.sessionId, safe: ag.safe, allowPush: ag.workspace.type === 'cloud',
+    exe, cwd: wsInfo.cwd, prompt, model: ag.model, resume: ag.chat.sessionId, safe: ag.safe, allowPush: ag.workspace.type === 'cloud', persistent,
     onLine: (l) => logLine(runId, l),
-    onEvent: (ev) => {
-      gotEvent = true;
-      if (ev.type === 'system' && ev.subtype === 'init') ag.chat.sessionId = ev.session_id;
-      else if (ev.type === 'assistant' && ev.message) {
-        for (const c of ev.message.content || []) {
-          if (c.type === 'tool_use' && c.name !== 'TodoWrite') ag.chat.messages.push({ role: 'tool', text: describeTool(c.name, c.input), ts: now() });
-          else if (c.type === 'text' && c.text.trim()) { lastText = c.text.replace(WAIT_MARK, '').trim(); ag.chat.messages.push({ role: 'agent', text: lastText, ts: now() }); }
-        }
-      } else if (ev.type === 'result') {
-        ag.chat.sessionId = ev.session_id || ag.chat.sessionId; addUsage(ev.usage);
-        const res = String(ev.result || '').replace(WAIT_MARK, '').trim();
-        checkLogin(res, ev.is_error);
-        if (ev.is_error) ag.chat.messages.push({ role: 'sys', text: res || 'صار خطأ', ts: now() });
-        else if (res && res !== lastText) ag.chat.messages.push({ role: 'agent', text: res, ts: now() });
-      }
-      changed();
-    },
+    onEvent: (ev) => { clearTimeout(watchdog); onChatEvent(ag, ev, cp); },
     onExit: (code, stderr) => {
       clearTimeout(watchdog);
       logLine(runId, 'exit ' + code + (stderr ? '\nstderr: ' + stderr : ''));
-      procs.delete('c:' + ag.id); ag.chat.running = false;
-      if (code && code !== 0) ag.chat.messages.push({ role: 'sys', text: (stderr || 'Claude Code وكف بخطأ (' + code + ')').trim().slice(-500), ts: now() });
-      if (ag.chat.messages.length > 300) ag.chat.messages = ag.chat.messages.slice(-300);
+      if (chatProcs.get(ag.id) === cp) chatProcs.delete(ag.id);
+      procs.delete('c:' + ag.id);
+      const wasRunning = ag.chat.running;
+      ag.chat.running = false; endStream(ag);
+      if (persistent && !cp.gotEvent && code !== 0 && code !== null) {
+        persistentBroken = true; logLine(runId, 'live mode not supported, falling back');
+        ag.chat.messages.pop(); // نعيد إرسال نفس الرسالة
+        changed(); sendChat(ag, text); return;
+      }
+      if (wasRunning && code && code !== 0) ag.chat.messages.push({ role: 'sys', text: (stderr || 'Claude Code وكف بخطأ (' + code + ')').trim().slice(-500), ts: now() });
       const q = ag.chat.queue || []; ag.chat.queue = [];
       changed();
       if (q.length) sendChat(ag, q.join('\n'), true);
     }
   });
+  cp.child = child;
+  if (persistent) chatProcs.set(ag.id, cp);
   procs.set('c:' + ag.id, child);
 }
 
@@ -386,7 +447,7 @@ const actions = {
   deleteTask: ({ id }) => { const t = taskById(id); if (t) { stopTask(t); state.tasks = state.tasks.filter((x) => x.id !== id); changed(); } },
   saveAgent: ({ agent }) => {
     const i = state.agents.findIndex((a) => a.id === agent.id);
-    if (i >= 0) state.agents[i] = { ...state.agents[i], ...agent, chat: state.agents[i].chat }; changed();
+    if (i >= 0) { state.agents[i] = { ...state.agents[i], ...agent, chat: state.agents[i].chat }; if (agent.model || agent.personality || agent.workspace || agent.safe !== undefined) killChat(agent.id); } changed();
   },
   addAgent: () => {
     const id = 'agent-' + uid();
@@ -409,8 +470,8 @@ const actions = {
     const ag = agentById(id); if (ag) { ag.workspace.folder = r.filePaths[0]; changed(); }
   },
   sendChat: ({ id, text }) => { const ag = agentById(id); if (ag && text.trim()) sendChat(ag, text.trim()); },
-  stopChat: ({ id }) => { const c = procs.get('c:' + id); if (c) killTree(c); },
-  newChat: ({ id }) => { const ag = agentById(id); if (ag) { ag.chat = { sessionId: null, messages: [] }; changed(); } },
+  stopChat: ({ id }) => { const ag = agentById(id); killChat(id); const c = procs.get('c:' + id); if (c) killTree(c); if (ag) { ag.chat.running = false; ag.chat.queue = []; endStream(ag); changed(); } },
+  newChat: ({ id }) => { killChat(id); const ag = agentById(id); if (ag) { ag.chat = { sessionId: null, messages: [] }; changed(); } },
   saveChain: ({ chain }) => {
     const old = state.chains.find((c) => c.id === chain.id);
     const steps = (chain.steps || []).map((s) => {
@@ -479,6 +540,7 @@ else {
     load(); createWindow(); schedule();
   });
   app.on('before-quit', () => {
+    for (const id of [...chatProcs.keys()]) killChat(id);
     for (const c of procs.values()) killTree(c);
     try { fs.writeFileSync(dataFile, JSON.stringify(state)); } catch {}
   });

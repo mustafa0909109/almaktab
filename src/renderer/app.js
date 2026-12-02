@@ -74,10 +74,12 @@
         <div class="o-sign">المكتب</div>
         <div class="o-clock"><i class="h"></i><i class="m"></i></div>
         <div class="o-floor"></div>
+        <div class="o-beam" style="left:640px"></div><div class="o-beam" style="left:920px"></div>
+        <div class="o-skirt"></div>
         <div class="o-rug"></div>
         <div class="o-lounge-label">الاستراحة</div>
         <div class="o-sofa"><i></i></div>
-        <div class="o-coffee"><i></i><b></b></div>
+        <div class="o-coffee"><i></i><b></b><s></s></div>
         <div class="o-plant" style="left:30px;top:150px"></div>
         <div class="o-plant" style="right:24px;top:560px"></div>
         <div class="o-shelf"><i></i><i></i><i></i><i></i><i></i></div>
@@ -102,7 +104,7 @@
     personHtml(a, i) {
       const look = LOOKS[a.id] || LOOK_ORDER[i % LOOK_ORDER.length];
       const sh = SHIRT[a.color] || SHIRT.gray, hair = HAIR[i % HAIR.length];
-      return `<div class="p-chair" style="background:${sh[1]}"></div><div class="p-body" style="background:${sh[0]}"><i class="collar" style="border-top-color:${sh[1]}"></i><i class="arm l" style="background:${sh[0]}"></i><i class="arm r" style="background:${sh[0]}"></i></div>
+      return `<div class="p-shadow"></div><div class="p-chair" style="background:${sh[1]}"></div><div class="p-body" style="background-color:${sh[0]}"><i class="collar" style="border-top-color:${sh[1]}"></i><i class="arm l" style="background:${sh[0]}"></i><i class="arm r" style="background:${sh[0]}"></i></div>
         <div class="p-head"><i class="hair ${look}" style="background:${look === 'cap' ? sh[1] : hair}"></i>${look === 'bun' ? `<i class="bun" style="background:${hair}"></i>` : ''}<i class="eye l"></i><i class="eye r"></i><i class="mouth"></i>${look === 'glasses' || look === 'bun' ? '<i class="glasses"></i>' : ''}${look === 'headphones' ? '<i class="phones"></i>' : ''}${look === 'cap' ? `<i class="visor" style="background:${sh[1]}"></i>` : ''}</div>
         <div class="p-legs"><i></i><i></i></div>`;
     },
@@ -127,7 +129,7 @@
         e.desk.setAttribute('aria-label', a.name);
         const sh = SHIRT[a.color] || SHIRT.gray;
         const screen = status === 'running' || status === 'chat' ? 'on' : status === 'waiting' ? 'wait' : status === 'error' ? 'err' : '';
-        e.desk.innerHTML = `<div class="d-top"></div><div class="d-front"></div>
+        e.desk.innerHTML = `<div class="d-shadow"></div><div class="d-leg l"></div><div class="d-leg r"></div><div class="d-front"></div><div class="d-top"></div>
           <div class="d-laptop ${screen}"><i></i></div><div class="d-mug"></div>
           <div class="d-plate">${a.avatar ? `<img src="${esc(a.avatar)}" alt="">` : ''}<span>${esc(a.name)}</span></div>`;
         const atDesk = status !== 'idle';
@@ -437,7 +439,7 @@
     const waiting = S.tasks.find((x) => x.agentId === a.id && x.status === 'waiting' && x.sessionId);
     const dirty = agentKey(d) !== agentKey(a);
     const seg = (key, items, val) => `<div class="seg" style="grid-template-columns:repeat(${items.length},minmax(0,1fr))">${items.map(([v, l]) => `<button type="button" class="${val === v ? 'on' : ''}" data-ad="${key}" data-v="${v}">${l}</button>`).join('')}</div>`;
-    const msgs = a.chat.messages.map((m) => `<div class="msg ${esc(m.role)}">${esc(m.text)}</div>`).join('');
+    const msgs = chatHtml(a);
     const headLine = status === 'running' ? `● يشتغل على: ${esc(t.title)}` : status === 'waiting' ? `● ينتظرك بـ: ${esc(t.title)}` : status === 'error' ? `● وكف بخطأ بـ: ${esc(t.title)}` : status === 'chat' ? '● يكتب…' : '● فاضي';
     const headColor = status === 'waiting' ? 'var(--amber)' : status === 'error' ? 'var(--red)' : status === 'idle' ? 'var(--muted)' : 'var(--blue)';
     return `<div class="split">
@@ -466,15 +468,39 @@
         </div>
         ${S.needsLogin ? `<div style="padding:12px 28px 0">${loginBanner()}</div>` : ''}
         ${waiting ? `<div style="padding:12px 28px 0"><div class="banner"><span>${waiting.waitReason === 'permission' ? 'يحتاج موافقتك: ' + esc((waiting.denials || []).join('، ')) : 'سؤاله: ' + esc(String(waiting.result || '').slice(0, 300))}</span>${waiting.waitReason === 'permission' ? `<button class="btn sm dark" data-act="allowTask" data-id="${waiting.id}">اسمحله</button>` : ''}</div><div class="help" style="margin-top:6px">ردك هنا يروح للتاسك "${esc(waiting.title)}".</div></div>` : ''}
-        <div class="msgs" data-keep-scroll="chat-${esc(a.id)}" data-stick="1">${msgs || '<div class="empty">احجي ويا ' + esc(a.name) + '. يشتغل بنفس فولدره ويشوف ملفاته.</div>'}${a.chat.running ? '<div class="typing">يكتب…</div>' : ''}</div>
+        <div class="msgs" data-keep-scroll="chat-${esc(a.id)}" data-stick="1"><div class="msgs-in">${msgs || `<div class="chat-empty">${avatar(a, 'xl')}<div class="ce-t">احجي ويا ${esc(a.name)}</div><div class="ce-s">يشتغل بفولدره ويشوف ملفاته، ويرد عليك مباشرة.</div><div class="chips" style="justify-content:center">${['شنو دتشتغل هسه؟', 'لخصلي آخر شغل سويته', 'شنو الملفات اللي بفولدرك؟'].map((q) => `<button class="chip" data-suggest="${esc(q)}" data-id="${esc(a.id)}">${esc(q)}</button>`).join('')}</div></div>`}${a.chat.running && !(a.chat.messages.length && a.chat.messages[a.chat.messages.length - 1].streaming) ? `<div class="m-row agent"><div class="m-av">${avatar(a)}</div><div class="bubble agent dots"><i></i><i></i><i></i></div></div>` : ''}</div></div>
         <form class="composer" data-form="chat" data-id="${esc(a.id)}"><div class="box">
           <label class="sr" for="chat-${esc(a.id)}">رسالة</label>
-          <textarea id="chat-${esc(a.id)}" rows="2" data-draft="chat-${esc(a.id)}" placeholder="احجي ويا ${esc(a.name)}…">${esc(draft('chat-' + a.id, ''))}</textarea>
-          ${a.chat.running ? `<button type="button" class="btn" data-act="stopChat" data-id="${esc(a.id)}">إيقاف</button>` : ''}
-          <button class="btn pri" type="submit">إرسال</button>
+          <textarea id="chat-${esc(a.id)}" rows="1" data-draft="chat-${esc(a.id)}" placeholder="اكتب رسالة لـ ${esc(a.name)}…  (Enter للإرسال، Shift+Enter لسطر جديد)">${esc(draft('chat-' + a.id, ''))}</textarea>
+          ${a.chat.running ? `<button type="button" class="icon-btn" data-act="stopChat" data-id="${esc(a.id)}" aria-label="إيقاف"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button>` : ''}
+          <button class="icon-btn send" type="submit" aria-label="إرسال"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></button>
         </div></form>
       </section>
     </div>`;
+  }
+
+  function md(text) {
+    let h = esc(text);
+    h = h.replace(/```[a-zA-Z0-9]*\n?([\s\S]*?)```/g, (m, code) => `<pre class="code">${code.replace(/\n$/, '')}</pre>`);
+    h = h.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+    h = h.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
+    h = h.replace(/^#{1,3} (.+)$/gm, '<b class="mh">$1</b>');
+    h = h.replace(/^[-•] (.+)$/gm, '<span class="li">$1</span>');
+    return h;
+  }
+  function chatHtml(a) {
+    const out = []; let tools = [];
+    const flush = () => { if (tools.length) { out.push(`<div class="m-tools">${tools.map((t) => `<span class="tchip">${esc(t)}</span>`).join('')}</div>`); tools = []; } };
+    a.chat.messages.forEach((m, i) => {
+      if (m.role === 'tool') { tools.push(m.text); return; }
+      flush();
+      const t = m.ts ? `<time>${esc(time(m.ts))}</time>` : '';
+      if (m.role === 'me') out.push(`<div class="m-row me"><div class="bubble me">${md(m.text)}</div>${t}</div>`);
+      else if (m.role === 'agent') out.push(`<div class="m-row agent"><div class="m-av">${avatar(a)}</div><div class="m-col"><div class="bubble agent">${md(m.text)}${m.streaming ? '<span class="caret"></span>' : ''}</div>${t}</div></div>`);
+      else out.push(`<div class="m-sys">${esc(m.text)}</div>`);
+    });
+    flush();
+    return out.join('');
   }
 
   // ---------- السلاسل ----------
@@ -568,6 +594,7 @@
   // ---------- الأحداث ----------
   document.addEventListener('input', (e) => {
     const el = e.target;
+    if (el.closest && el.closest('.composer') && el.tagName === 'TEXTAREA') { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 180) + 'px'; }
     if (el.dataset.draft) ui.drafts[el.dataset.draft] = el.value;
     if (el.dataset.adf && ui.agentDraft) { ui.agentDraft[el.dataset.adf] = el.type === 'checkbox' ? el.checked : el.value; refreshSave(); }
     if (el.dataset.adw && ui.agentDraft) { ui.agentDraft.workspace[el.dataset.adw] = el.value; refreshSave(); }
@@ -653,6 +680,7 @@
     if (t.classList && t.classList.contains('modal-bg')) { ui.modal = null; return render(); }
     const go = t.closest('[data-go]');
     if (go) { document.getElementById('main') && (document.getElementById('main').dataset.mode = 'x'); ui.view = go.dataset.go; ui.modal = null; ui.settingsMsg = null; if (!ui.view.startsWith('agent:')) ui.agentDraft = null; return render(); }
+    const sg = t.closest('[data-suggest]'); if (sg) { act('sendChat', { id: sg.dataset.id, text: sg.dataset.suggest }); return; }
     const om = t.closest('[data-opsmode]'); if (om) { ui.opsMode = om.dataset.opsmode; try { localStorage.setItem('opsMode', ui.opsMode); } catch {} document.getElementById('main').dataset.mode = 'x'; return render(); }
     const fl = t.closest('[data-filter]'); if (fl) { ui.filter = fl.dataset.filter; return render(); }
     const ch = t.closest('[data-chain]'); if (ch) { ui.chainId = ch.dataset.chain; ui.stepId = null; ui.pendingChain = null; return render(); }
