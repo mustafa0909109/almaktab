@@ -3,7 +3,7 @@
   'use strict';
   const api = window.office;
   let S = null; // الحالة من main
-  const ui = { opsMode: (function () { try { return localStorage.getItem('opsMode') || 'scene'; } catch { return 'scene'; } })(), pendingChain: null, chainVer: 0, view: 'ops', filter: 'all', drafts: {}, modal: null, chainId: null, stepId: null, settingsMsg: null, agentDraft: null };
+  const ui = { attach: {}, qws: { type: 'default' }, opsMode: (function () { try { return localStorage.getItem('opsMode') || 'scene'; } catch { return 'scene'; } })(), pendingChain: null, chainVer: 0, view: 'ops', filter: 'all', drafts: {}, modal: null, chainId: null, stepId: null, settingsMsg: null, agentDraft: null };
 
   const $app = document.getElementById('app');
   const $modal = document.getElementById('modal-root');
@@ -22,6 +22,9 @@
   const COLORS = ['blue', 'amber', 'green', 'purple', 'teal', 'gray'];
 
   const icon = {
+    folder: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+    file: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>',
+    cloud: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M17.5 19a4.5 4.5 0 0 0 .5-9 6 6 0 0 0-11.6 1.5A4 4 0 0 0 7 19z"/></svg>',
     tasks: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg>',
     ops: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>',
     chain: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 12h5l5-6M12 12l5 6"/></svg>',
@@ -410,6 +413,8 @@
         ${editable ? `<label class="fld" for="editPrompt">الطلب<textarea id="editPrompt" class="inp" rows="4" data-task-edit="${t.id}">${esc(t.prompt)}</textarea></label>
           ${!me ? `<label class="fld" for="editAgent">لمن<select id="editAgent" data-task-agent="${t.id}">${S.agents.map((x) => `<option value="${esc(x.id)}" ${x.id === t.agentId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}`
           : `<div class="note" style="max-height:none">${esc(t.prompt)}</div>`}
+        ${t.files && t.files.length ? msgFiles(t.files) : ''}
+        ${t.workspace ? `<div class="help">مكان الشغل لهاي التاسك: ${esc(t.workspace.type === 'cloud' ? t.workspace.repo + ' · ' + t.workspace.branch : t.workspace.folder)}</div>` : ''}
         ${stepsHtml(t, 20)}
         ${t.error ? `<div class="errbox">${esc(t.error)}</div>` : ''}
         ${t.status === 'waiting' && t.waitReason === 'permission' ? `<div class="banner">يريد: ${esc((t.denials || []).join('، '))}</div>` : ''}
@@ -420,13 +425,18 @@
     }
     if (ui.modal.type === 'quick') {
       const sel = draft('qAgent', ui.modal.agentId || (S.agents[0] && S.agents[0].id));
-      return `<div class="modal-bg"><form class="modal" role="dialog" aria-modal="true" aria-label="تاسك جديد" data-stop="1" data-form="quickAdd">
+      return `<div class="modal-bg"><form class="modal" role="dialog" aria-modal="true" aria-label="تاسك جديد" data-stop="1" data-form="quickAdd" data-drop="quick" data-agent="${esc(sel)}">
         <div class="row" style="justify-content:space-between"><h2>تاسك جديد</h2><button type="button" class="btn sm" data-act="closeModal" aria-label="سكّر">✕</button></div>
         <label class="fld" for="qTitle">شنو تريد ينسوّى؟<textarea id="qTitle" class="inp" rows="4" data-draft="qTitle">${esc(draft('qTitle', ''))}</textarea></label>
         <div class="row">
           <label class="fld" for="qAgent" style="flex:1">لمن<select id="qAgent" data-draft="qAgent">${S.agents.map((x) => `<option value="${esc(x.id)}" ${x.id === sel ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="me" ${sel === 'me' ? 'selected' : ''}>أنا</option></select></label>
           <label class="fld" for="qProject" style="flex:1">المشروع<input id="qProject" class="inp" data-draft="qProject" value="${esc(draft('qProject', ''))}"></label>
         </div>
+        ${sel !== 'me' ? `<div class="fld">وين يشتغل؟<div class="seg" style="grid-template-columns:repeat(3,minmax(0,1fr))"><button type="button" class="${ui.qws.type === 'default' ? 'on' : ''}" data-qws="default">مكانه الافتراضي</button><button type="button" class="${ui.qws.type === 'local' ? 'on' : ''}" data-qws="local">فولدر بحاسبتي</button><button type="button" class="${ui.qws.type === 'cloud' ? 'on' : ''}" data-qws="cloud">مستودع سحابي</button></div>
+          ${ui.qws.type === 'local' ? `<div class="row" style="flex-wrap:nowrap"><span class="inp mono" style="flex:1;display:flex;align-items:center;overflow:hidden;white-space:nowrap;font-size:12px">${esc(ui.qws.folder || 'ما اخترت فولدر بعد')}</span><button type="button" class="btn" data-act="qPickDir">اختار</button></div>` : ''}
+          ${ui.qws.type === 'cloud' ? `<div class="row"><input id="qRepo" class="inp mono" style="flex:2" data-draft="qRepo" value="${esc(draft('qRepo', ''))}" placeholder="github.com/user/repo"><input id="qBranch" class="inp mono" style="flex:1" data-draft="qBranch" value="${esc(draft('qBranch', ''))}" placeholder="الفرع (اختياري)"></div>` : ''}
+          ${ui.qws.type === 'default' ? `<span class="help">${esc(wsLabel(agent(sel)))}</span>` : ''}</div>` : ''}
+        <div class="fld">ملفات وصور<div class="row">${fileChips(ui.attach.quick, 'quick')}<button type="button" class="btn sm" data-act="qAttach">+ ارفق</button></div><span class="help">أو اسحب الملفات وذبها هنا.</span></div>
         <div class="row"><button class="btn pri" type="submit" data-run="1">أضف وشغّل</button><button class="btn" type="submit" data-run="0">أضف بس</button></div>
       </form></div>`;
     }
@@ -462,6 +472,10 @@
           <label class="fld" for="adRepo">المستودع<input id="adRepo" class="inp mono" data-adw="repo" value="${esc(d.workspace.repo)}" placeholder="github.com/user/repo"></label>
           <label class="fld" for="adBranch">الفرع اللي يسلّم عليه<input id="adBranch" class="inp mono" data-adw="branch" value="${esc(d.workspace.branch)}"></label>
           <div class="help">ينزّل المستودع ويشتغل على هذا الفرع بس، ومن يخلص يرفع شغله عليه حتى تراجعه قبل الدمج. لازم يكون Git مسجّل دخول على حسابك.</div>`}
+        <div class="fld">فولدرات إضافية يكدر يوصلها
+          ${(a.extraDirs || []).map((d) => `<div class="row" style="flex-wrap:nowrap"><span class="inp mono" style="flex:1;display:flex;align-items:center;overflow:hidden;white-space:nowrap;font-size:12px">${esc(d)}</span><button class="btn sm" data-act="removeExtraDir" data-id="${esc(a.id)}" data-dir="${esc(d)}" aria-label="شيل">✕</button></div>`).join('')}
+          <button class="btn sm" style="align-self:flex-start" data-act="addExtraDir" data-id="${esc(a.id)}">+ أضف فولدر</button>
+          <span class="help">يقرا ويشتغل بيها جنب فولدره، مثلاً فولدر ملازم أو صور.</span></div>
         <label class="check" for="adSafe">يطلب موافقتي قبل الحذف أو النشر<input id="adSafe" type="checkbox" data-adf="safe" ${d.safe ? 'checked' : ''}></label>
         <label class="check" for="adMcp">يستخدم أدوات MCP المنصّبة عندك<input id="adMcp" type="checkbox" data-adf="mcp" ${d.mcp ? 'checked' : ''}></label>
         <div class="help" style="margin-top:-12px">إذا مطفي يبدي أسرع. شغّله بس إذا يحتاج أدوات مثل Supabase أو Figma.</div>
@@ -470,20 +484,38 @@
       <section class="chat">
         <div class="chat-head">
           <div class="row">${avatar(a)}<div><div style="font-size:17px;font-weight:800">${esc(a.name)}</div><div style="font-size:13px;font-weight:600;color:${headColor}">${headLine}</div></div></div>
-          <div class="row">${a.chat.lastLatency ? `<span class="help" title="الوقت لحد ما بدأ آخر رد">أول رد: ${(a.chat.lastLatency / 1000).toFixed(1)}ث</span>` : ''}<span class="badge">${esc(MODEL_LABEL[a.model] || a.model)}</span>${t && status !== 'idle' ? `<button class="btn sm" data-act="openTask" data-id="${t.id}">التاسك</button>` : ''}<button class="btn sm" data-act="newChat" data-id="${esc(a.id)}">محادثة جديدة</button></div>
+          <div class="row"><button class="ws-chip" data-act="${a.workspace.type === 'cloud' ? 'noop' : 'changeFolder'}" data-id="${esc(a.id)}" title="${esc(wsLabel(a))}">${a.workspace.type === 'cloud' ? icon.cloud + ' ' + esc((a.workspace.repo || '').split('/').pop() || 'مستودع') : icon.folder + ' ' + esc((a.workspace.folder || 'Almaktab\\' + a.id).split(/[\\/]/).pop())}${a.workspace.type === 'cloud' ? '' : ' · تغيير'}</button>${a.chat.lastLatency ? `<span class="help" title="الوقت لحد ما بدأ آخر رد">أول رد: ${(a.chat.lastLatency / 1000).toFixed(1)}ث</span>` : ''}<span class="badge">${esc(MODEL_LABEL[a.model] || a.model)}</span>${t && status !== 'idle' ? `<button class="btn sm" data-act="openTask" data-id="${t.id}">التاسك</button>` : ''}<button class="btn sm" data-act="newChat" data-id="${esc(a.id)}">محادثة جديدة</button></div>
         </div>
         ${S.needsLogin ? `<div style="padding:12px 28px 0">${loginBanner()}</div>` : ''}
         ${waiting ? `<div style="padding:12px 28px 0"><div class="banner"><span>${waiting.waitReason === 'permission' ? 'يحتاج موافقتك: ' + esc((waiting.denials || []).join('، ')) : 'سؤاله: ' + esc(String(waiting.result || '').slice(0, 300))}</span>${waiting.waitReason === 'permission' ? `<button class="btn sm dark" data-act="allowTask" data-id="${waiting.id}">اسمحله</button>` : ''}</div><div class="help" style="margin-top:6px">ردك هنا يروح للتاسك "${esc(waiting.title)}".</div></div>` : ''}
         <div class="msgs" data-keep-scroll="chat-${esc(a.id)}" data-stick="1"><div class="msgs-in">${msgs || `<div class="chat-empty">${avatar(a, 'xl')}<div class="ce-t">احجي ويا ${esc(a.name)}</div><div class="ce-s">يشتغل بفولدره ويشوف ملفاته، ويرد عليك مباشرة.</div><div class="chips" style="justify-content:center">${['شنو دتشتغل هسه؟', 'لخصلي آخر شغل سويته', 'شنو الملفات اللي بفولدرك؟'].map((q) => `<button class="chip" data-suggest="${esc(q)}" data-id="${esc(a.id)}">${esc(q)}</button>`).join('')}</div></div>`}${a.chat.running && !(a.chat.messages.length && a.chat.messages[a.chat.messages.length - 1].streaming) ? `<div class="m-row agent"><div class="m-av">${avatar(a)}</div><div class="bubble agent dots"><i></i><i></i><i></i><span class="think" data-since="${a.chat.turnStartedAt || Date.now()}">يفكر…</span></div></div>` : ''}</div></div>
-        <form class="composer" data-form="chat" data-id="${esc(a.id)}"><div class="box">
+        <form class="composer" data-form="chat" data-id="${esc(a.id)}" data-drop="chat-${esc(a.id)}" data-agent="${esc(a.id)}">${fileChips(ui.attach['chat-' + a.id], 'chat-' + a.id)}<div class="box">
           <label class="sr" for="chat-${esc(a.id)}">رسالة</label>
           <textarea id="chat-${esc(a.id)}" rows="1" data-draft="chat-${esc(a.id)}" placeholder="اكتب رسالة لـ ${esc(a.name)}…  (Enter للإرسال، Shift+Enter لسطر جديد)">${esc(draft('chat-' + a.id, ''))}</textarea>
-          <button type="button" class="icon-btn" data-act="attach" data-id="${esc(a.id)}" aria-label="ارفق ملف"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button>
+          <button type="button" class="icon-btn" data-act="attach" data-id="${esc(a.id)}" aria-label="ارفق ملفات أو صور"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button>
           ${a.chat.running ? `<button type="button" class="icon-btn" data-act="stopChat" data-id="${esc(a.id)}" aria-label="إيقاف"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button>` : ''}
           <button class="icon-btn send" type="submit" aria-label="إرسال"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></button>
         </div></form>
       </section>
     </div>`;
+  }
+
+  function wsLabel(a) {
+    if (!a) return '';
+    return a.workspace.type === 'cloud' ? 'المستودع: ' + (a.workspace.repo || 'ما محدد') + ' · الفرع ' + a.workspace.branch : 'الفولدر: ' + (a.workspace.folder || 'Documents\\Almaktab\\' + a.id);
+  }
+  function fileChips(list, key) {
+    if (!list || !list.length) return '';
+    return `<div class="att-list">${list.map((f, i) => `<span class="att ${f.image ? 'img' : ''}" title="${esc(f.path)}">${f.thumb ? `<img src="${esc(f.thumb)}" alt="">` : `<i class="att-ic">${f.dir ? icon.folder : icon.file}</i>`}<span class="att-n">${esc(f.name)}</span>${key ? `<button type="button" class="att-x" data-unattach="${esc(key)}" data-i="${i}" aria-label="شيل">✕</button>` : ''}</span>`).join('')}</div>`;
+  }
+  function msgFiles(files) {
+    if (!files || !files.length) return '';
+    return `<div class="m-files">${files.map((f) => f.thumb ? `<button class="m-img" data-open="${esc(f.path)}"><img src="${esc(f.thumb)}" alt="${esc(f.name)}"></button>` : `<button class="m-file" data-open="${esc(f.path)}">${f.dir ? icon.folder : icon.file} ${esc(f.name)}</button>`).join('')}</div>`;
+  }
+  async function addFiles(key, agentId, paths) {
+    const list = await act('saveAttachments', { id: agentId, paths });
+    ui.attach[key] = (ui.attach[key] || []).concat(list || []);
+    render();
   }
 
   function md(text) {
@@ -504,7 +536,7 @@
       if (m.role === 'tool') { tools.push(m.text); return; }
       flush();
       const t = m.ts ? `<time>${esc(time(m.ts))}</time>` : '';
-      if (m.role === 'me') out.push(`<div class="m-row me"><div class="bubble me">${md(m.text)}</div>${t}</div>`);
+      if (m.role === 'me') out.push(`<div class="m-row me">${msgFiles(m.files)}${m.text ? `<div class="bubble me">${md(m.text)}</div>` : ''}${t}</div>`);
       else if (m.role === 'agent') out.push(`<div class="m-row agent"><div class="m-av">${avatar(a)}</div><div class="m-col"><div class="bubble agent">${md(m.text)}${m.streaming ? '<span class="caret"></span>' : ''}</div><div class="m-meta">${t}${m.streaming ? '' : `<button class="m-act" data-copy="${i}" data-id="${esc(a.id)}">نسخ</button>`}</div></div></div>`);
       else out.push(`<div class="m-sys">${esc(m.text)}${m.retry && i === a.chat.messages.length - 1 ? ` <button class="m-act" data-act="retryChat" data-id="${esc(a.id)}">أعد المحاولة</button>` : ''}</div>`);
     });
@@ -674,11 +706,13 @@
     } else if (kind === 'quickAdd') {
       const title = (ui.drafts.qTitle || '').trim(); if (!title) return;
       const agentId = ui.drafts.qAgent || ui.modal.agentId || (S.agents[0] && S.agents[0].id);
-      act('addTask', { title, agentId, project: ui.drafts.qProject || '', run: submitRun === '1' });
-      ui.drafts.qTitle = ''; clearField('qTitle'); ui.modal = null; render();
+      const ws = ui.qws.type === 'local' && ui.qws.folder ? { type: 'local', folder: ui.qws.folder } : ui.qws.type === 'cloud' && (ui.drafts.qRepo || '').trim() ? { type: 'cloud', repo: ui.drafts.qRepo.trim(), branch: (ui.drafts.qBranch || '').trim() || 'agent/task-' + Date.now().toString(36) } : null;
+      act('addTask', { title, agentId, project: ui.drafts.qProject || '', run: submitRun === '1', files: ui.attach.quick || [], workspace: ws });
+      ui.drafts.qTitle = ''; ui.attach.quick = []; ui.qws = { type: 'default' }; clearField('qTitle'); ui.modal = null; render();
     } else if (kind === 'chat') {
-      const id = f.dataset.id, k = 'chat-' + id, text = (ui.drafts[k] || '').trim(); if (!text) return;
-      act('sendChat', { id, text }); ui.drafts[k] = ''; clearField(k); render();
+      const id = f.dataset.id, k = 'chat-' + id, text = (ui.drafts[k] || '').trim(); const files = ui.attach[k] || [];
+      if (!text && !files.length) return;
+      act('sendChat', { id, text, files }); ui.drafts[k] = ''; ui.attach[k] = []; clearField(k); render();
     } else if (kind === 'taskReply') {
       const id = f.dataset.id, k = 'reply-' + id, text = (ui.drafts[k] || '').trim(); if (!text) return;
       act('resumeTask', { id, message: text }); ui.drafts[k] = ''; clearField(k); render();
@@ -690,6 +724,9 @@
     if (t.classList && t.classList.contains('modal-bg')) { ui.modal = null; return render(); }
     const go = t.closest('[data-go]');
     if (go) { document.getElementById('main') && (document.getElementById('main').dataset.mode = 'x'); ui.view = go.dataset.go; if (ui.view.startsWith('agent:')) act('warmChat', { id: ui.view.slice(6) }); ui.modal = null; ui.settingsMsg = null; if (!ui.view.startsWith('agent:')) ui.agentDraft = null; return render(); }
+    const qw = t.closest('[data-qws]'); if (qw) { ui.qws = { type: qw.dataset.qws }; return render(); }
+    const ua = t.closest('[data-unattach]'); if (ua) { (ui.attach[ua.dataset.unattach] || []).splice(Number(ua.dataset.i), 1); return render(); }
+    const op = t.closest('[data-open]'); if (op) { act('openPath', { p: op.dataset.open }); return; }
     const cpy = t.closest('[data-copy]'); if (cpy) { const a = agent(cpy.dataset.id); const m = a && a.chat.messages[Number(cpy.dataset.copy)]; if (m) { act('copyText', { text: m.text }); cpy.textContent = 'انتسخ ✓'; setTimeout(() => { cpy.textContent = 'نسخ'; }, 1200); } return; }
     const lnk = t.closest('[data-url]'); if (lnk) { e.preventDefault(); act('openUrl', { url: lnk.dataset.url }); return; }
     const sg = t.closest('[data-suggest]'); if (sg) { act('sendChat', { id: sg.dataset.id, text: sg.dataset.suggest }); return; }
@@ -727,7 +764,12 @@
       case 'pickClaude': return act('pickClaude');
       case 'openLog': return act('openLog');
       case 'retryChat': return act('retryChat', { id });
-      case 'attach': { const files = await act('pickFiles'); if (files && files.length) { const k = 'chat-' + id; ui.drafts[k] = ((ui.drafts[k] || '') + (ui.drafts[k] ? '\n' : '') + files.map((f) => '"' + f + '"').join('\n')).trim() + ' '; render(); const el = document.getElementById(k); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } } return; }
+      case 'attach': { const list = await act('pickAndAttach', { id }); const k = 'chat-' + id; ui.attach[k] = (ui.attach[k] || []).concat(list || []); render(); const el = document.getElementById(k); if (el) el.focus(); return; }
+      case 'qAttach': { const ag = ui.drafts.qAgent || ui.modal.agentId || (S.agents[0] && S.agents[0].id); const list = await act('pickAndAttach', { id: ag === 'me' ? 'me' : ag }); ui.attach.quick = (ui.attach.quick || []).concat(list || []); return render(); }
+      case 'qPickDir': { const d = await act('pickDir'); if (d) { ui.qws = { type: 'local', folder: d }; render(); } return; }
+      case 'changeFolder': return act('pickFolder', { id });
+      case 'addExtraDir': return act('addExtraDir', { id });
+      case 'removeExtraDir': return act('removeExtraDir', { id, dir: b.dataset.dir });
       case 'makeShortcut': { const r = await act('makeShortcut'); ui.settingsMsg = r; return render(); }
       case 'checkUpdate': return act('checkUpdate');
       case 'applyUpdate': return act('applyUpdate', { when: b.dataset.when });
@@ -753,6 +795,29 @@
   setInterval(() => {
     document.querySelectorAll('.think[data-since]').forEach((el) => { const sec = Math.floor((Date.now() - Number(el.dataset.since)) / 1000); el.textContent = sec >= 2 ? `يفكر… ${ar(sec)}ث` : 'يفكر…'; });
   }, 500);
+
+  document.addEventListener('dragover', (e) => { if (e.target.closest && e.target.closest('[data-drop]')) { e.preventDefault(); e.target.closest('[data-drop]').classList.add('dragging'); } });
+  document.addEventListener('dragleave', (e) => { const z = e.target.closest && e.target.closest('[data-drop]'); if (z) z.classList.remove('dragging'); });
+  document.addEventListener('drop', (e) => {
+    const z = e.target.closest && e.target.closest('[data-drop]');
+    e.preventDefault();
+    if (!z) return;
+    z.classList.remove('dragging');
+    const paths = [...(e.dataTransfer.files || [])].map((f) => api.pathForFile(f)).filter(Boolean);
+    if (paths.length) addFiles(z.dataset.drop, z.dataset.agent, paths);
+  });
+  document.addEventListener('paste', (e) => {
+    const z = e.target.closest && e.target.closest('[data-drop]'); if (!z) return;
+    const items = [...(e.clipboardData && e.clipboardData.items || [])].filter((it) => it.type.startsWith('image/'));
+    if (!items.length) return;
+    e.preventDefault();
+    for (const it of items) {
+      const f = it.getAsFile(); if (!f) continue;
+      const r = new FileReader();
+      r.onload = async () => { const info = await act('savePasted', { id: z.dataset.agent, dataUrl: r.result, name: 'صورة' }); if (info) { ui.attach[z.dataset.drop] = (ui.attach[z.dataset.drop] || []).concat([info]); render(); } };
+      r.readAsDataURL(f);
+    }
+  });
 
   // ---------- البداية ----------
   api.onState((s) => { S = s; scheduleRender(); });

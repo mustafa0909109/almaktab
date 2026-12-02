@@ -314,3 +314,19 @@ textarea.inp{height:auto;padding:10px 12px;line-height:1.7;font-weight:600;resiz
 .bubble .oli{display:block}
 .bubble a{color:inherit;text-decoration:underline;text-underline-offset:3px;word-break:break-all}
 .bubble.dots .think{font-size:12px;color:var(--muted);font-weight:700;margin-inline-start:6px;align-self:center}
+
+/* ---------- المرفقات ---------- */
+.att-list{display:flex;flex-wrap:wrap;gap:8px;max-width:820px;margin:0 auto 8px}
+.att{display:inline-flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:4px 6px 4px 10px;font-size:13px;font-weight:700;max-width:240px}
+.att img{width:40px;height:40px;object-fit:cover;border-radius:8px}
+.att .att-ic{font-style:normal;display:inline-flex;color:var(--ink2)}
+.att-n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:ltr;unicode-bidi:plaintext}
+.att-x{border:0;background:#F1F0EC;border-radius:50%;width:22px;height:22px;font-size:11px;flex:none}
+.att-x:hover{background:var(--red-bg);color:var(--red)}
+.m-files{display:flex;flex-wrap:wrap;gap:6px;max-width:75%}
+.m-img{border:0;padding:0;background:none;border-radius:12px;overflow:hidden;cursor:zoom-in}
+.m-img img{display:block;max-height:160px;max-width:260px;border-radius:12px;border:1px solid var(--line)}
+.m-file{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;border-radius:10px;padding:6px 10px;font-size:13px;font-weight:700}
+[data-drop].dragging .box,[data-drop].dragging.modal{outline:2px dashed var(--accent);outline-offset:4px}
+.ws-chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;border-radius:99px;padding:5px 12px;font-size:12.5px;font-weight:700;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-chip:hover{background:var(--soft)}

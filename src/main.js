@@ -91,6 +91,10 @@ function git(args, cwd) {
   return new Promise((res, rej) => execFile('git', args, { cwd, windowsHide: true, maxBuffer: 1 << 24 }, (e, out, err) => (e ? rej(new Error((err || e.message).trim())) : res(out))));
 }
 const wsCache = new Map();
+function slug(x) { return String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(-40) || 'repo'; }
+function attachDir(agId) { const d = path.join(app.getPath('userData'), 'attachments', agId); fs.mkdirSync(d, { recursive: true }); return d; }
+function addDirsFor(ag) { return [attachDir(ag.id), ...((ag.extraDirs || []).filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }))]; }
+function filesNote(files) { return files && files.length ? '\n\n[ملفات مرفقة، اقراها من هالمسارات]\n' + files.map((f) => '- ' + f.path).join('\n') : ''; }
 async function prepareWorkspace(ag, fast) {
   const key = ag.id + '|' + JSON.stringify(ag.workspace);
   const hit = wsCache.get(key);
@@ -160,20 +164,21 @@ async function start(t, message, bypassOnce) {
   t.status = 'running'; t.error = null; t.startedAt = t.startedAt || now(); t.pendingMessage = null; t.pendingBypass = false; t.waitReason = null; t.denials = [];
   changed();
   let wsInfo;
-  try { wsInfo = await prepareWorkspace(ag); } catch (e) { t.status = 'error'; t.error = 'مشكلة بمكان الشغل: ' + e.message; event(`${ag.name}: ما گدر يجهز مكان الشغل`, ag.id); return changed(); }
+  const wsAgent = t.workspace ? { ...ag, id: ag.id + '-' + (t.workspace.type === 'cloud' ? slug(t.workspace.repo) : 'x'), workspace: { ...ag.workspace, ...t.workspace } } : ag;
+  try { wsInfo = await prepareWorkspace(wsAgent); } catch (e) { t.status = 'error'; t.error = 'مشكلة بمكان الشغل: ' + e.message; event(`${ag.name}: ما گدر يجهز مكان الشغل`, ag.id); return changed(); }
   t.cwd = wsInfo.cwd;
   let prompt;
   if (t.sessionId && message) { prompt = message; addLog(t, 'me', message); }
   else if (t.sessionId) prompt = 'كمّل من وين ما وكفت.';
   else {
-    prompt = instructions(ag, wsInfo) + '\n[التاسك]\n' + t.prompt + (t.context ? '\n\n[شغل الخطوات اللي قبلك]\n' + t.context : '');
+    prompt = instructions(ag, wsInfo) + '\n[التاسك]\n' + t.prompt + filesNote(t.files) + (t.context ? '\n\n[شغل الخطوات اللي قبلك]\n' + t.context : '');
     event(`${ag.name} بدأ: ${t.title}`, ag.id);
   }
   let gotResult = false;
   const runId = logRun('task ' + t.title, exe, wsInfo.cwd);
   const child = runClaude({
     exe, cwd: wsInfo.cwd, prompt, model: ag.model, resume: t.sessionId, safe: ag.safe,
-    allowPush: ag.workspace.type === 'cloud', bypassOnce, mcpConfig: ag.mcp ? null : emptyMcp(), onLine: (l) => logLine(runId, l),
+    allowPush: wsAgent.workspace.type === 'cloud', bypassOnce, mcpConfig: ag.mcp ? null : emptyMcp(), addDirs: addDirsFor(ag), onLine: (l) => logLine(runId, l),
     onEvent: (ev) => { if (ev.type === 'result') gotResult = true; onTaskEvent(t, ev); },
     onExit: (code, stderr) => {
       logLine(runId, 'exit ' + code + (stderr ? '\nstderr: ' + stderr : ''));
@@ -377,6 +382,33 @@ function armIdle(ag) {
   cp.idleT = setTimeout(() => killChat(ag.id), 20 * 60 * 1000);
 }
 
+const IMG = /\.(png|jpe?g|webp|gif|bmp)$/i;
+function fileInfo(f) {
+  const st = fs.statSync(f);
+  const info = { name: path.basename(f).replace(/^\d{13}-/, ''), path: f, size: st.size, image: IMG.test(f) };
+  if (info.image) { try { const im = nativeImage.createFromPath(f); if (!im.isEmpty()) info.thumb = im.resize({ height: 120, quality: 'good' }).toDataURL(); } catch {} }
+  return info;
+}
+function saveAttachments(id, paths) {
+  const out = [];
+  for (const p of paths || []) {
+    try {
+      const st = fs.statSync(p);
+      if (st.isDirectory() || st.size > 150 * 1024 * 1024) {
+        const dir = st.isDirectory() ? p : path.dirname(p);
+        const ag = agentById(id);
+        if (ag && !(ag.extraDirs || []).includes(dir)) { ag.extraDirs = [...(ag.extraDirs || []), dir]; if (!ag.chat.running) killChat(id); changed(); }
+        out.push(st.isDirectory() ? { name: path.basename(p), path: p, size: 0, dir: true } : { ...fileInfo(p), big: true });
+        continue;
+      }
+      const dest = path.join(attachDir(id), Date.now() + '-' + path.basename(p));
+      fs.copyFileSync(p, dest);
+      out.push(fileInfo(dest));
+    } catch {}
+  }
+  return out;
+}
+
 function emptyMcp() {
   const f = path.join(app.getPath('userData'), 'empty-mcp.json');
   if (!fs.existsSync(f)) fs.writeFileSync(f, '{"mcpServers":{}}');
@@ -395,7 +427,7 @@ async function spawnChat(ag) {
   const cp = { gotEvent: false, lastText: '', startedAt: now(), wsInfo, persistent, runId, pending: [] };
   const child = runClaude({
     exe, cwd: wsInfo.cwd, prompt: null, model: ag.model, resume: ag.chat.sessionId, safe: ag.safe,
-    allowPush: ag.workspace.type === 'cloud', persistent, mcpConfig: ag.mcp ? null : emptyMcp(),
+    allowPush: ag.workspace.type === 'cloud', persistent, mcpConfig: ag.mcp ? null : emptyMcp(), addDirs: addDirsFor(ag),
     onLine: (l) => logLine(runId, l),
     onEvent: (ev) => onChatEvent(ag, ev, cp),
     onExit: (code, stderr) => {
@@ -429,19 +461,20 @@ async function warmChat(ag) {
   try { await spawnChat(ag); } catch {}
 }
 
-async function sendChat(ag, text, queued) {
+async function sendChat(ag, text, queued, files) {
+  const fullText = text + filesNote(files);
   const waiting = state.tasks.find((t) => t.agentId === ag.id && t.status === 'waiting' && t.sessionId);
-  if (!queued && waiting) { ag.chat.messages.push({ role: 'me', text, ts: now() }); waiting.replyToChat = true; enqueue(waiting, text, false); return; }
-  if (!queued) ag.chat.messages.push({ role: 'me', text, ts: now() });
-  if (ag.chat.running) { ag.chat.queue = (ag.chat.queue || []).concat(text); return changed(); }
+  if (!queued && waiting) { ag.chat.messages.push({ role: 'me', text, files, ts: now() }); waiting.replyToChat = true; enqueue(waiting, fullText, false); return; }
+  if (!queued) ag.chat.messages.push({ role: 'me', text, files, ts: now() });
+  if (ag.chat.running) { ag.chat.queue = (ag.chat.queue || []).concat(fullText); return changed(); }
   ag.chat.running = true; ag.chat.turnStartedAt = now(); changed();
   let cp;
   try { cp = await spawnChat(ag); }
   catch (e) { ag.chat.running = false; ag.chat.messages.push({ role: 'sys', text: e.message, ts: now() }); return changed(); }
   clearTimeout(cp.idleT);
-  const prompt = ag.chat.sessionId || cp.introduced ? text : instructions(ag, cp.wsInfo) + '\n[محادثة]\n' + text;
+  const prompt = ag.chat.sessionId || cp.introduced ? fullText : instructions(ag, cp.wsInfo) + '\n[محادثة]\n' + fullText;
   cp.introduced = true;
-  cp.lastSent = text;
+  cp.lastSent = fullText;
   cp.turnStart = now(); cp.firstToken = false;
   clearTimeout(cp.watchdog);
   cp.watchdog = setTimeout(() => {
@@ -490,8 +523,8 @@ const actions = {
     restartForUpdate();
   },
   cancelIdleUpdate: () => { state.updateWhenIdle = false; changed(); },
-  addTask: ({ title, agentId, project, run }) => {
-    const t = { id: uid(), title: title.slice(0, 120), prompt: title, agentId, project: project || '', status: 'new', createdAt: now(), log: [] };
+  addTask: ({ title, agentId, project, run, files, workspace }) => {
+    const t = { id: uid(), title: title.split('\n')[0].slice(0, 120), prompt: title, agentId, project: project || '', status: 'new', createdAt: now(), log: [], files: files && files.length ? files : undefined, workspace: workspace || undefined };
     state.tasks.push(t);
     if (run && agentId !== 'me') enqueue(t); else changed();
     return t.id;
@@ -526,14 +559,25 @@ const actions = {
   pickFolder: async ({ id }) => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
     if (r.canceled || !r.filePaths[0]) return;
-    const ag = agentById(id); if (ag) { ag.workspace.folder = r.filePaths[0]; changed(); }
+    const ag = agentById(id); if (ag) { ag.workspace.folder = r.filePaths[0]; ag.workspace.type = 'local'; ag.chat.sessionId = null; killChat(id); changed(); }
   },
   warmChat: ({ id }) => { const ag = agentById(id); if (ag) warmChat(ag); },
   retryChat: ({ id }) => { const ag = agentById(id); if (!ag) return; const last = [...ag.chat.messages].reverse().find((m) => m.role === 'me'); ag.chat.messages = ag.chat.messages.filter((m) => !(m.role === 'sys' && m.retry)); if (last) sendChat(ag, last.text, true); changed(); },
   pickFiles: async () => { const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] }); return r.canceled ? [] : r.filePaths; },
   copyText: ({ text }) => { require('electron').clipboard.writeText(String(text || '')); },
   makeShortcut: () => makeShortcuts(true),
-  sendChat: ({ id, text }) => { const ag = agentById(id); if (ag && text.trim()) sendChat(ag, text.trim()); },
+  sendChat: ({ id, text, files }) => { const ag = agentById(id); if (ag && (text.trim() || (files && files.length))) sendChat(ag, text.trim() || 'شوف الملفات المرفقة.', false, files); },
+  saveAttachments: async ({ id, paths }) => saveAttachments(id, paths),
+  savePasted: ({ id, dataUrl, name }) => {
+    const m = /^data:image\/(png|jpe?g|webp|gif);base64,(.+)$/.exec(dataUrl || ''); if (!m) return null;
+    const f = path.join(attachDir(id), Date.now() + '-' + (name || 'صورة') + '.' + (m[1] === 'jpeg' ? 'jpg' : m[1]));
+    fs.writeFileSync(f, Buffer.from(m[2], 'base64'));
+    return fileInfo(f);
+  },
+  pickAndAttach: async ({ id }) => { const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] }); return r.canceled ? [] : saveAttachments(id, r.filePaths); },
+  pickDir: async () => { const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] }); return r.canceled ? null : r.filePaths[0]; },
+  addExtraDir: async ({ id }) => { const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'] }); if (r.canceled || !r.filePaths[0]) return; const ag = agentById(id); if (!ag) return; ag.extraDirs = [...new Set([...(ag.extraDirs || []), r.filePaths[0]])]; killChat(id); changed(); },
+  removeExtraDir: ({ id, dir }) => { const ag = agentById(id); if (!ag) return; ag.extraDirs = (ag.extraDirs || []).filter((d) => d !== dir); killChat(id); changed(); },
   stopChat: ({ id }) => { const ag = agentById(id); killChat(id); const c = procs.get('c:' + id); if (c) killTree(c); if (ag) { ag.chat.running = false; ag.chat.queue = []; endStream(ag); changed(); } },
   newChat: ({ id }) => { killChat(id); const ag = agentById(id); if (ag) { ag.chat = { sessionId: null, messages: [] }; changed(); } },
   saveChain: ({ chain }) => {

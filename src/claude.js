@@ -67,6 +67,7 @@ function runClaude(opts) {
   if (opts.persistent) args.push('--input-format', 'stream-json', '--include-partial-messages');
   if (opts.model) args.push('--model', opts.model);
   if (opts.mcpConfig) args.push('--strict-mcp-config', '--mcp-config', opts.mcpConfig);
+  if (opts.addDirs && opts.addDirs.length) args.push('--add-dir', ...opts.addDirs);
   if (opts.resume) args.push('--resume', opts.resume);
   if (opts.bypassOnce || !opts.safe) {
     args.push('--permission-mode', 'bypassPermissions');
