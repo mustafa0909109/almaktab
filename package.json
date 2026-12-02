@@ -1,0 +1,45 @@
+{
+  "name": "almaktab",
+  "productName": "المكتب",
+  "version": "0.1.2",
+  "description": "Almaktab - Claude agents office",
+  "author": "Mustafa Abd",
+  "main": "src/boot.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable nsis --x64"
+  },
+  "build": {
+    "appId": "com.mustafa.almaktab",
+    "productName": "Almaktab",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "signAndEditExecutable": false,
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Almaktab-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "Almaktab-Portable-${version}.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {},
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mustafa0909109/almaktab.git"
+  }
+}

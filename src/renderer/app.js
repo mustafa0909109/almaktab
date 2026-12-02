@@ -1,0 +1,595 @@
+/* المكتب — الواجهة */
+(function () {
+  'use strict';
+  const api = window.office;
+  let S = null; // الحالة من main
+  const ui = { pendingChain: null, chainVer: 0, view: 'ops', filter: 'all', drafts: {}, modal: null, chainId: null, stepId: null, settingsMsg: null, agentDraft: null };
+
+  const $app = document.getElementById('app');
+  const $modal = document.getElementById('modal-root');
+
+  // ---------- أدوات ----------
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const ar = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
+  const fmtNum = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'K' : String(n));
+  const time = (ts) => new Date(ts).toLocaleTimeString('ar-IQ', { hour: 'numeric', minute: '2-digit' });
+  const act = (name, payload) => api.act(name, payload);
+  const draft = (k, def) => (k in ui.drafts ? ui.drafts[k] : def);
+  const MODELS = [['opus', 'Opus'], ['sonnet', 'Sonnet'], ['haiku', 'Haiku']];
+  const MODEL_LABEL = { opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' };
+  const prettyModel = (m) => { const r = /(opus|sonnet|haiku)-(\d+)(?:-(\d+))?/i.exec(m || ''); return r ? r[1][0].toUpperCase() + r[1].slice(1).toLowerCase() + ' ' + r[2] + (r[3] && r[3].length < 3 ? '.' + r[3] : '') : (MODEL_LABEL[m] || m || ''); };
+  const COLORS = ['blue', 'amber', 'green', 'purple', 'teal', 'gray'];
+
+  const icon = {
+    tasks: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg>',
+    ops: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>',
+    chain: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 12h5l5-6M12 12l5 6"/></svg>',
+    gear: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+    cam: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>'
+  };
+
+  const agent = (id) => S.agents.find((a) => a.id === id);
+  const agentKey = (x) => JSON.stringify([x.name, x.role, x.model, x.personality, x.color, !!x.safe, x.workspace.type, x.workspace.repo, x.workspace.branch]);
+  const initials = (name) => {
+    const w = String(name || '؟').replace(/[a-z0-9]+/gi, '').trim().split(/\s+/).filter(Boolean).map((x) => x.replace(/^ال(?=..)/, ''));
+    return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || '؟').slice(0, 2));
+  };
+  function avatar(a, cls) {
+    if (!a) return `<span class="me-tag">${esc(S.settings.ownerName || 'أنا')}</span>`;
+    if (a.avatar) return `<span class="av ${cls || ''}"><img src="${esc(a.avatar)}" alt=""></span>`;
+    return `<span class="av c-${esc(a.color || 'gray')} ${cls || ''}" aria-hidden="true">${esc(initials(a.name))}</span>`;
+  }
+  const whoName = (id) => (id === 'me' ? 'أنا' : (agent(id) || {}).name || 'محذوف');
+
+  const STATUS = {
+    running: ['يشتغل', 'st-run'], queued: ['بالدور', 'st-idle'], waiting: ['ينتظرك', 'st-wait'],
+    error: ['وكف بخطأ', 'st-err'], done: ['خلص', 'st-done'], new: ['جديد', 'st-idle'], stopped: ['موقوف', 'st-idle']
+  };
+
+  function agentState(a) {
+    const ts = S.tasks.filter((t) => t.agentId === a.id);
+    const pick = (st) => ts.filter((t) => t.status === st).sort((x, y) => (y.startedAt || y.createdAt) - (x.startedAt || x.createdAt))[0];
+    const cur = pick('running') || pick('waiting') || pick('error') || pick('queued');
+    if (cur) return { task: cur, status: cur.status };
+    if (a.chat && a.chat.running) return { task: null, status: 'chat' };
+    const last = ts.filter((t) => t.status === 'done').sort((x, y) => (y.doneAt || 0) - (x.doneAt || 0))[0];
+    return { task: last || null, status: 'idle' };
+  }
+
+  // ---------- الرسم ----------
+  function render() {
+    if (!S) return;
+    const ae = document.activeElement;
+    const typing = ae && (ae.tagName === 'TEXTAREA' || (ae.tagName === 'INPUT' && !['checkbox', 'radio'].includes(ae.type)));
+    const focus = ae && ae.id ? { id: ae.id, s: typing ? ae.selectionStart : null, e: typing ? ae.selectionEnd : null, v: typing ? ae.value : null } : null;
+    const scrollers = {};
+    document.querySelectorAll('[data-keep-scroll]').forEach((el) => (scrollers[el.dataset.keepScroll] = { top: el.scrollTop, bottom: el.scrollHeight - el.scrollTop - el.clientHeight < 40 }));
+
+    $app.innerHTML = `<div class="shell">${nav()}<main class="main" data-keep-scroll="main">${view()}</main></div>`;
+    $modal.innerHTML = ui.modal ? modal() : '';
+
+    document.querySelectorAll('[data-keep-scroll]').forEach((el) => {
+      const k = el.dataset.keepScroll, o = scrollers[k];
+      if (el.dataset.stick === '1' && (!o || o.bottom)) el.scrollTop = el.scrollHeight;
+      else if (o) el.scrollTop = o.top;
+    });
+    if (focus) {
+      const el = document.getElementById(focus.id);
+      if (el) { if (focus.v != null && 'value' in el) el.value = focus.v; el.focus(); try { if (focus.s != null) el.setSelectionRange(focus.s, focus.e); } catch {} }
+    }
+  }
+
+  function nav() {
+    const item = (v, label, ic) => `<button class="item ${ui.view === v ? 'on' : ''}" data-go="${v}">${ic}${label}</button>`;
+    const waitingCount = S.tasks.filter((t) => t.status === 'waiting').length;
+    const agents = S.agents.map((a) => {
+      const st = agentState(a).status;
+      const dot = st === 'running' || st === 'chat' ? 'var(--blue)' : st === 'waiting' ? '#D97706' : st === 'error' ? 'var(--red)' : 'transparent';
+      return `<button class="item agent-link ${ui.view === 'agent:' + a.id ? 'on' : ''}" data-go="agent:${esc(a.id)}">${avatar(a)}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.name)}</span><span class="dot" style="background:${dot}"></span></button>`;
+    }).join('');
+    return `<nav class="nav" aria-label="القائمة">
+      <div class="brand"><div class="logo">م</div><b>المكتب</b></div>
+      ${item('ops', 'غرفة العمليات' + (waitingCount ? ` <span class="pill st-wait" style="margin-inline-start:auto;padding:0 8px">${ar(waitingCount)}</span>` : ''), icon.ops)}
+      ${item('tasks', 'التاسكات', icon.tasks)}
+      ${item('chains', 'سلاسل الشغل', icon.chain)}
+      <div class="sec">الفريق</div>
+      ${agents}
+      <button class="item" data-act="addAgent" style="color:var(--muted)">+ agent جديد</button>
+      <div class="sec"></div>
+      ${item('settings', 'الإعدادات', icon.gear)}
+      ${updNav()}<div class="foot">إعداد: مصطفى عبد<br><span class="mono" style="font-size:11px">v${esc(S.app ? S.app.version : '')}</span></div>
+    </nav>`;
+  }
+
+  function updText() {
+    const u = S.app && S.app.update; if (!u) return '';
+    return { checking: 'دا يفحص…', latest: 'عندك آخر إصدار', downloading: 'دا ينزّل ' + (u.version || ''), ready: 'التحديث جاهز، أعد التشغيل', error: 'ما گدر يفحص: ' + (u.error || ''), installer: 'يحتاج تنصيب جديد' }[u.state] || '';
+  }
+  function updNav() {
+    const u = S.app && S.app.update; if (!u) return '';
+    if (u.state === 'ready') return `<div class="banner" style="margin:8px 4px 0;flex-direction:column;align-items:stretch"><span>نزل تحديث جديد ${esc(u.version)}</span><button class="btn sm dark" data-act="applyUpdate">أعد التشغيل وحدّث</button></div>`;
+    if (u.state === 'downloading') return `<div class="help" style="padding:8px 12px">دا ينزّل تحديث ${esc(u.version)}…</div>`;
+    if (u.state === 'installer') return `<div class="banner" style="margin:8px 4px 0;flex-direction:column;align-items:stretch"><span>التحديث ${esc(u.version)} يحتاج تنصيب جديد</span><button class="btn sm" data-act="openRelease">افتح صفحة التحديث</button></div>`;
+    return '';
+  }
+
+  function view() {
+    if (ui.view === 'tasks') return viewTasks();
+    if (ui.view === 'chains') return viewChains();
+    if (ui.view === 'settings') return viewSettings();
+    if (ui.view.startsWith('agent:')) return viewAgent(ui.view.slice(6));
+    return viewOps();
+  }
+
+  const loginBanner = () => S.needsLogin ? `<div class="banner"><span>Claude Code على حاسبتك مو مسجّل دخول. اضغط "سجّل دخول"، تنفتح نافذة، اكتب بيها <b class="mono">/login</b> وكمّل تسجيل الدخول بحسابك، وبعدها سكّرها وارجع هنا.</span><span class="row"><button class="btn sm dark" data-act="openLogin">سجّل دخول</button><button class="btn sm" data-act="loginDone">سوّيتها</button></span></div>` : '';
+  
+  // ---------- غرفة العمليات ----------
+  function viewOps() {
+    const sts = S.agents.map(agentState);
+    const c = (k) => sts.filter((x) => x.status === k).length;
+    const parts = [];
+    if (c('running')) parts.push(ar(c('running')) + ' يشتغلون');
+    if (c('waiting')) parts.push(ar(c('waiting')) + ' ينتظرك');
+    if (c('error')) parts.push(ar(c('error')) + ' وكف بخطأ');
+    if (c('queued')) parts.push(ar(c('queued')) + ' بالدور');
+    const u = S.usage[new Date().toISOString().slice(0, 10)] || { input: 0, output: 0, runs: 0 };
+    const banner = !S.exeFound ? `<div class="banner"><span>ما لگيت Claude Code على هاي الحاسبة. لازم يكون منصّب وانت داخل بحسابك.</span><button class="btn sm" data-go="settings">الإعدادات</button></div>` : '';
+    return `${banner}${loginBanner()}
+    <header class="head">
+      <div><h1>غرفة العمليات</h1><div class="sub">${parts.join(' · ') || 'الكل فاضي هسه'}</div></div>
+      <div class="row">
+        <div class="card usage"><div class="t"><span>استهلاك اليوم</span><span class="mono">${fmtNum(u.input + u.output)} tokens</span></div>
+          <div class="t" style="margin-top:4px"><span>عدد التشغيلات</span><span>${ar(u.runs)}</span></div></div>
+        <button class="btn pri" data-act="quickAdd">+ تاسك جديد</button>
+      </div>
+    </header>
+    <section class="grid2">${S.agents.map(agentCard).join('')}</section>
+    <section class="card events"><h2>آخر الأحداث</h2>
+      ${S.events.slice(0, 12).map((e) => `<div class="ev"><time>${esc(time(e.ts))}</time><span>${esc(e.text)}</span></div>`).join('') || '<div class="empty">بعد ماكو أحداث</div>'}
+    </section>`;
+  }
+
+  function stepsHtml(t, max) {
+    if (!t || !t.todos || !t.todos.length) return '';
+    const icons = { completed: '✓', in_progress: '◐', pending: '○' };
+    const list = t.todos.slice(0, max || 6);
+    const done = t.todos.filter((x) => x.status === 'completed').length;
+    const pct = Math.round((done / t.todos.length) * 100);
+    return `<div class="steps">${list.map((x) => `<div class="s-${esc(x.status)}">${icons[x.status] || '○'} ${esc(x.status === 'in_progress' ? x.active || x.text : x.text)}</div>`).join('')}${t.todos.length > list.length ? `<div class="muted">+ ${ar(t.todos.length - list.length)} خطوات</div>` : ''}</div>
+      <div class="bar" role="img" aria-label="التقدم ${pct}%"><i style="width:${pct}%"></i></div>`;
+  }
+  const lastTool = (t) => { const l = (t.log || []).slice().reverse().find((x) => x.kind === 'tool'); return l ? l.text : ''; };
+
+  function agentCard(a) {
+    const { task: t, status } = agentState(a);
+    let pill, body = '', btns = '';
+    const talk = `<button class="btn" data-go="agent:${esc(a.id)}">حاجيه</button>`;
+    if (status === 'running') {
+      pill = STATUS.running;
+      body = `<div class="task-title">${esc(t.title)}</div>${stepsHtml(t)}${lastTool(t) ? `<div class="logline">${esc(lastTool(t))}</div>` : ''}`;
+      btns = `<button class="btn" data-act="stopTask" data-id="${t.id}">إيقاف</button><button class="btn" data-act="openTask" data-id="${t.id}">التفاصيل</button>${talk}`;
+    } else if (status === 'waiting') {
+      pill = STATUS.waiting;
+      body = `<div class="task-title">${esc(t.title)}</div>`;
+      if (t.waitReason === 'permission') {
+        body += `<div class="note">يريد يسوي شي يحتاج موافقتك:\n${esc((t.denials || []).join('\n'))}</div>`;
+        btns = `<button class="btn dark" data-act="allowTask" data-id="${t.id}">اسمحله وكمّل</button>${talk}`;
+      } else {
+        body += `<div class="note">${esc(t.result || '')}</div>`;
+        btns = `<button class="btn dark" data-go="agent:${esc(a.id)}">رد عليه</button><button class="btn" data-act="openTask" data-id="${t.id}">التفاصيل</button>`;
+      }
+    } else if (status === 'error') {
+      pill = STATUS.error;
+      body = `<div class="task-title">${esc(t.title)}</div><div class="errbox">${esc(String(t.error || '').slice(0, 300))}</div>`;
+      btns = `<button class="btn dark" data-act="resumeTask" data-id="${t.id}">كمّل</button><button class="btn" data-act="openTask" data-id="${t.id}">التفاصيل</button>${talk}`;
+    } else if (status === 'queued') {
+      pill = STATUS.queued;
+      body = `<div class="task-title">${esc(t.title)}</div><div class="note">يبدي أول ما يفرغ مكان. الحد هسه ${ar(S.settings.maxConcurrent)} بنفس الوقت.</div>`;
+      btns = `<button class="btn" data-act="stopTask" data-id="${t.id}">إلغاء</button>${talk}`;
+    } else if (status === 'chat') {
+      pill = ['يحاجيك', 'st-run'];
+      body = `<div class="note">دا يرد على رسالتك…</div>`;
+      btns = talk;
+    } else {
+      pill = ['فاضي', 'st-idle'];
+      body = t ? `<div class="note">آخر شغل: ${esc(t.title)}</div>` : `<div class="note">ما عنده شغل هسه.</div>`;
+      btns = `<button class="btn" data-act="quickAdd" data-agent="${esc(a.id)}">أعطه تاسك</button>${talk}`;
+    }
+    const cls = status === 'waiting' ? 'wait' : status === 'error' ? 'err' : '';
+    return `<article class="card agent-card ${cls}">
+      <div class="ac-top">${avatar(a)}
+        <div class="who"><div class="n">${esc(a.name)}</div><div class="r">${esc(a.role)}</div>
+          <div class="row" style="margin-top:4px;gap:6px"><span class="badge">${esc(prettyModel((t && t.status === 'running' && t.model) || a.model))}</span>${a.workspace.type === 'cloud' ? '<span class="badge">cloud</span>' : ''}</div></div>
+        <span class="pill ${pill[1]}">${pill[0]}</span></div>
+      ${body}
+      <div class="row">${btns}</div>
+    </article>`;
+  }
+
+  // ---------- التاسكات ----------
+  function viewTasks() {
+    const opts = S.agents.map((a) => `<option value="${esc(a.id)}" ${draft('newAgent', S.agents[0] && S.agents[0].id) === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('') + `<option value="me" ${draft('newAgent') === 'me' ? 'selected' : ''}>أنا</option>`;
+    const chips = [['all', 'الكل'], ...S.agents.map((a) => [a.id, a.name]), ['me', 'أنا']]
+      .map(([k, l]) => `<button class="chip ${ui.filter === k ? 'on' : ''}" data-filter="${esc(k)}">${esc(l)}</button>`).join('');
+    const list = S.tasks.filter((t) => ui.filter === 'all' || t.agentId === ui.filter);
+    const cols = [
+      ['جديدة', (t) => ['new', 'queued', 'stopped'].includes(t.status)],
+      ['بالشغل', (t) => t.status === 'running'],
+      ['تنتظرك', (t) => t.status === 'waiting' || t.status === 'error'],
+      ['خلصت', (t) => t.status === 'done']
+    ];
+    return `<header class="head"><h1>التاسكات</h1><button class="btn" data-go="chains">سلسلة شغل جديدة</button></header>
+    <form class="card addbar" data-form="addTask">
+      <label class="sr" for="newTitle">التاسك</label>
+      <input id="newTitle" class="big" data-draft="newTitle" value="${esc(draft('newTitle', ''))}" placeholder="اكتب التاسك… مثلاً: سوّي صفحة تسجيل دخول بالكود" autocomplete="off">
+      <label class="sr" for="newAgent">لمن</label>
+      <select id="newAgent" data-draft="newAgent">${opts}</select>
+      <label class="sr" for="newProject">المشروع</label>
+      <input id="newProject" class="inp" style="width:150px" data-draft="newProject" value="${esc(draft('newProject', ''))}" placeholder="المشروع">
+      <button class="btn" type="submit" data-run="0">أضف</button>
+      <button class="btn pri" type="submit" data-run="1">أضف وشغّل</button>
+    </form>
+    <div class="chips">${chips}</div>
+    <section class="board">${cols.map(([name, f]) => {
+      const items = list.filter(f).sort((a, b) => (b.doneAt || b.startedAt || b.createdAt) - (a.doneAt || a.startedAt || a.createdAt));
+      return `<div class="col"><div class="ch"><span>${name}</span><span class="muted">${ar(items.length)}</span></div>${items.slice(0, 60).map(taskCard).join('')}</div>`;
+    }).join('')}</section>`;
+  }
+
+  function taskCard(t) {
+    const a = t.agentId === 'me' ? null : agent(t.agentId);
+    const st = STATUS[t.status] || STATUS.new;
+    const done = t.todos && t.todos.length ? t.todos.filter((x) => x.status === 'completed').length / t.todos.length : null;
+    const sub = t.status === 'waiting' ? (t.waitReason === 'approval' ? 'تنتظر موافقتك' : t.waitReason === 'permission' ? 'يحتاج موافقتك' : 'عنده سؤال') : t.status === 'error' ? 'وكف بخطأ' : t.status === 'queued' ? 'بالدور' : t.status === 'stopped' ? 'موقوف' : '';
+    return `<button class="tcard ${t.status === 'waiting' ? 'wait' : t.status === 'error' ? 'err' : t.status === 'done' ? 'done' : ''}" data-act="openTask" data-id="${t.id}">
+      <div class="tt">${esc(t.title)}</div>
+      ${t.status === 'running' && done != null ? `<div class="bar" style="height:4px"><i style="width:${Math.round(done * 100)}%"></i></div>` : ''}
+      ${sub ? `<div style="font-size:12px" class="${st[1] === 'st-err' ? '' : ''}"><span class="pill ${st[1]}" style="font-size:11px;padding:2px 8px">${sub}</span></div>` : ''}
+      <div class="meta"><span>${esc([t.project, t.chainId ? 'ضمن سلسلة' : ''].filter(Boolean).join(' · '))}</span>${avatar(a)}</div>
+    </button>`;
+  }
+
+  // ---------- نافذة التاسك ----------
+  function modal() {
+    if (ui.modal.type === 'task') {
+      const t = S.tasks.find((x) => x.id === ui.modal.id);
+      if (!t) { ui.modal = null; return ''; }
+      const a = t.agentId === 'me' ? null : agent(t.agentId);
+      const st = STATUS[t.status] || STATUS.new;
+      const me = t.agentId === 'me';
+      let btns = [];
+      if (me) {
+        btns.push(t.status === 'done' ? `<button class="btn" data-act="reopenTask" data-id="${t.id}">رجّعها</button>` : `<button class="btn pri" data-act="finishTask" data-id="${t.id}">${t.waitReason === 'approval' ? 'موافق، كمّل السلسلة' : 'خلصت'}</button>`);
+      } else {
+        if (['new', 'stopped'].includes(t.status) && !t.sessionId) btns.push(`<button class="btn pri" data-act="runTask" data-id="${t.id}">شغّل</button>`);
+        if (['stopped', 'error'].includes(t.status) && t.sessionId) btns.push(`<button class="btn pri" data-act="resumeTask" data-id="${t.id}">كمّل</button>`);
+        if (t.status === 'error' && !t.sessionId) btns.push(`<button class="btn pri" data-act="runTask" data-id="${t.id}">أعد المحاولة</button>`);
+        if (['running', 'queued'].includes(t.status)) btns.push(`<button class="btn" data-act="stopTask" data-id="${t.id}">إيقاف</button>`);
+        if (t.status === 'waiting' && t.waitReason === 'permission') btns.push(`<button class="btn dark" data-act="allowTask" data-id="${t.id}">اسمحله وكمّل</button>`);
+        if (t.status !== 'done' && t.status !== 'running') btns.push(`<button class="btn" data-act="finishTask" data-id="${t.id}">علّمها خالصة</button>`);
+        if (t.cwd) btns.push(`<button class="btn" data-act="openPath" data-p="${esc(t.cwd)}">افتح الفولدر</button>`);
+      }
+      btns.push(`<button class="btn danger" data-act="deleteTask" data-id="${t.id}">حذف</button>`);
+      const canReply = !me && t.sessionId && ['waiting', 'done', 'stopped', 'error'].includes(t.status);
+      const editable = t.status === 'new' && !t.sessionId;
+      return `<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" aria-label="${esc(t.title)}" data-stop="1">
+        <div class="row" style="justify-content:space-between"><h2>${esc(t.title)}</h2><button class="btn sm" data-act="closeModal" aria-label="سكّر">✕</button></div>
+        <div class="row">${avatar(a)}<span>${esc(whoName(t.agentId))}</span><span class="pill ${st[1]}">${st[0]}</span>${t.model ? `<span class="badge">${esc(prettyModel(t.model))}</span>` : ''}${t.project ? `<span class="muted" style="font-size:13px">${esc(t.project)}</span>` : ''}</div>
+        ${editable ? `<label class="fld" for="editPrompt">الطلب<textarea id="editPrompt" class="inp" rows="4" data-task-edit="${t.id}">${esc(t.prompt)}</textarea></label>
+          ${!me ? `<label class="fld" for="editAgent">لمن<select id="editAgent" data-task-agent="${t.id}">${S.agents.map((x) => `<option value="${esc(x.id)}" ${x.id === t.agentId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}`
+          : `<div class="note" style="max-height:none">${esc(t.prompt)}</div>`}
+        ${stepsHtml(t, 20)}
+        ${t.error ? `<div class="errbox">${esc(t.error)}</div>` : ''}
+        ${t.status === 'waiting' && t.waitReason === 'permission' ? `<div class="banner">يريد: ${esc((t.denials || []).join('، '))}</div>` : ''}
+        ${(t.log || []).length ? `<div class="log" data-keep-scroll="log" data-stick="1">${t.log.map((l) => `<div class="l ${esc(l.kind)}">${l.kind === 'me' ? 'انت: ' : ''}${esc(l.text)}</div>`).join('')}</div>` : ''}
+        ${canReply ? `<form class="row" data-form="taskReply" data-id="${t.id}" style="flex-wrap:nowrap"><label class="sr" for="reply-${t.id}">ردك</label><input id="reply-${t.id}" class="inp" style="flex:1" data-draft="reply-${t.id}" value="${esc(draft('reply-' + t.id, ''))}" placeholder="رد عليه أو أعطه تعديل…" autocomplete="off"><button class="btn dark" type="submit">إرسال</button></form>` : ''}
+        <div class="row">${btns.join('')}</div>
+      </div></div>`;
+    }
+    if (ui.modal.type === 'quick') {
+      const sel = draft('qAgent', ui.modal.agentId || (S.agents[0] && S.agents[0].id));
+      return `<div class="modal-bg"><form class="modal" role="dialog" aria-modal="true" aria-label="تاسك جديد" data-stop="1" data-form="quickAdd">
+        <div class="row" style="justify-content:space-between"><h2>تاسك جديد</h2><button type="button" class="btn sm" data-act="closeModal" aria-label="سكّر">✕</button></div>
+        <label class="fld" for="qTitle">شنو تريد ينسوّى؟<textarea id="qTitle" class="inp" rows="4" data-draft="qTitle">${esc(draft('qTitle', ''))}</textarea></label>
+        <div class="row">
+          <label class="fld" for="qAgent" style="flex:1">لمن<select id="qAgent" data-draft="qAgent">${S.agents.map((x) => `<option value="${esc(x.id)}" ${x.id === sel ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="me" ${sel === 'me' ? 'selected' : ''}>أنا</option></select></label>
+          <label class="fld" for="qProject" style="flex:1">المشروع<input id="qProject" class="inp" data-draft="qProject" value="${esc(draft('qProject', ''))}"></label>
+        </div>
+        <div class="row"><button class="btn pri" type="submit" data-run="1">أضف وشغّل</button><button class="btn" type="submit" data-run="0">أضف بس</button></div>
+      </form></div>`;
+    }
+    return '';
+  }
+
+  // ---------- صفحة الـ agent ----------
+  function viewAgent(id) {
+    const a = agent(id);
+    if (!a) { ui.view = 'ops'; return viewOps(); }
+    if (!ui.agentDraft || ui.agentDraft.id !== id) ui.agentDraft = JSON.parse(JSON.stringify({ ...a, chat: undefined }));
+    const d = ui.agentDraft;
+    const { task: t, status } = agentState(a);
+    const waiting = S.tasks.find((x) => x.agentId === a.id && x.status === 'waiting' && x.sessionId);
+    const dirty = agentKey(d) !== agentKey(a);
+    const seg = (key, items, val) => `<div class="seg" style="grid-template-columns:repeat(${items.length},minmax(0,1fr))">${items.map(([v, l]) => `<button type="button" class="${val === v ? 'on' : ''}" data-ad="${key}" data-v="${v}">${l}</button>`).join('')}</div>`;
+    const msgs = a.chat.messages.map((m) => `<div class="msg ${esc(m.role)}">${esc(m.text)}</div>`).join('');
+    const headLine = status === 'running' ? `● يشتغل على: ${esc(t.title)}` : status === 'waiting' ? `● ينتظرك بـ: ${esc(t.title)}` : status === 'error' ? `● وكف بخطأ بـ: ${esc(t.title)}` : status === 'chat' ? '● يكتب…' : '● فاضي';
+    const headColor = status === 'waiting' ? 'var(--amber)' : status === 'error' ? 'var(--red)' : status === 'idle' ? 'var(--muted)' : 'var(--blue)';
+    return `<div class="split">
+      <aside class="side">
+        <div class="bigav">${avatar(a)}<button class="cam" data-act="pickAvatar" data-id="${esc(a.id)}" aria-label="غيّر الصورة">${icon.cam}</button></div>
+        ${a.avatar ? `<button class="btn sm" style="align-self:center" data-act="clearAvatar">شيل الصورة</button>` : ''}
+        <label class="fld" for="adName">الاسم<input id="adName" class="inp" data-adf="name" value="${esc(d.name)}"></label>
+        <label class="fld" for="adRole">الدور<input id="adRole" class="inp" data-adf="role" value="${esc(d.role)}"></label>
+        <div class="fld">الموديل${seg('model', MODELS, d.model)}<div class="help">Opus أقوى للشغل الصعب بس يستهلك أكثر. Haiku أسرع وأخف للشغلات البسيطة.</div></div>
+        <label class="fld" for="adPers">الطابع<textarea id="adPers" class="inp" rows="4" data-adf="personality">${esc(d.personality)}</textarea></label>
+        <div class="fld">اللون<div class="colors">${COLORS.map((c) => `<button type="button" class="c-${c} ${d.color === c ? 'on' : ''}" data-ad="color" data-v="${c}" aria-label="${c}"></button>`).join('')}</div></div>
+        <div class="fld">مكان الشغل${seg('wstype', [['local', 'محلي · فولدر'], ['cloud', 'سحابي · مستودع']], d.workspace.type)}</div>
+        ${d.workspace.type === 'local' ? `
+          <div class="fld">الفولدر<div class="row" style="flex-wrap:nowrap"><span class="inp mono" style="flex:1;display:flex;align-items:center;overflow:hidden;white-space:nowrap;font-size:12px">${esc(a.workspace.folder || 'Documents\\Almaktab\\' + a.id)}</span><button class="btn" data-act="pickFolder" data-id="${esc(a.id)}">اختار</button></div></div>`
+        : `
+          <label class="fld" for="adRepo">المستودع<input id="adRepo" class="inp mono" data-adw="repo" value="${esc(d.workspace.repo)}" placeholder="github.com/user/repo"></label>
+          <label class="fld" for="adBranch">الفرع اللي يسلّم عليه<input id="adBranch" class="inp mono" data-adw="branch" value="${esc(d.workspace.branch)}"></label>
+          <div class="help">ينزّل المستودع ويشتغل على هذا الفرع بس، ومن يخلص يرفع شغله عليه حتى تراجعه قبل الدمج. لازم يكون Git مسجّل دخول على حسابك.</div>`}
+        <label class="check" for="adSafe">يطلب موافقتي قبل الحذف أو النشر<input id="adSafe" type="checkbox" data-adf="safe" ${d.safe ? 'checked' : ''}></label>
+        <div class="row"><button class="btn pri" data-act="saveAgent" ${dirty ? '' : 'disabled'}>حفظ</button><button class="btn danger" data-act="deleteAgent" data-id="${esc(a.id)}">حذف الـ agent</button></div>
+      </aside>
+      <section class="chat">
+        <div class="chat-head">
+          <div class="row">${avatar(a)}<div><div style="font-size:17px;font-weight:800">${esc(a.name)}</div><div style="font-size:13px;font-weight:600;color:${headColor}">${headLine}</div></div></div>
+          <div class="row"><span class="badge">${esc(MODEL_LABEL[a.model] || a.model)}</span>${t && status !== 'idle' ? `<button class="btn sm" data-act="openTask" data-id="${t.id}">التاسك</button>` : ''}<button class="btn sm" data-act="newChat" data-id="${esc(a.id)}">محادثة جديدة</button></div>
+        </div>
+        ${S.needsLogin ? `<div style="padding:12px 28px 0">${loginBanner()}</div>` : ''}
+        ${waiting ? `<div style="padding:12px 28px 0"><div class="banner"><span>${waiting.waitReason === 'permission' ? 'يحتاج موافقتك: ' + esc((waiting.denials || []).join('، ')) : 'سؤاله: ' + esc(String(waiting.result || '').slice(0, 300))}</span>${waiting.waitReason === 'permission' ? `<button class="btn sm dark" data-act="allowTask" data-id="${waiting.id}">اسمحله</button>` : ''}</div><div class="help" style="margin-top:6px">ردك هنا يروح للتاسك "${esc(waiting.title)}".</div></div>` : ''}
+        <div class="msgs" data-keep-scroll="chat-${esc(a.id)}" data-stick="1">${msgs || '<div class="empty">احجي ويا ' + esc(a.name) + '. يشتغل بنفس فولدره ويشوف ملفاته.</div>'}${a.chat.running ? '<div class="typing">يكتب…</div>' : ''}</div>
+        <form class="composer" data-form="chat" data-id="${esc(a.id)}"><div class="box">
+          <label class="sr" for="chat-${esc(a.id)}">رسالة</label>
+          <textarea id="chat-${esc(a.id)}" rows="2" data-draft="chat-${esc(a.id)}" placeholder="احجي ويا ${esc(a.name)}…">${esc(draft('chat-' + a.id, ''))}</textarea>
+          ${a.chat.running ? `<button type="button" class="btn" data-act="stopChat" data-id="${esc(a.id)}">إيقاف</button>` : ''}
+          <button class="btn pri" type="submit">إرسال</button>
+        </div></form>
+      </section>
+    </div>`;
+  }
+
+  // ---------- السلاسل ----------
+  function chainGroups(steps) {
+    const g = [];
+    steps.forEach((s, i) => { if (s.mode === 'with' && g.length) g[g.length - 1].push({ s, i }); else g.push([{ s, i }]); });
+    return g;
+  }
+
+  function viewChains() {
+    if (!S.chains.length) {
+      return `<header class="head"><h1>سلاسل الشغل</h1></header>
+      <div class="card" style="padding:40px;text-align:center;display:flex;flex-direction:column;gap:14px;align-items:center">
+        <div style="font-size:17px">السلسلة تخلي الـ agents يشتغلون ورا بعض أو سوة، وكل واحد ياخذ شغل اللي قبله.</div>
+        <button class="btn pri" data-act="newChain">+ سلسلة جديدة</button></div>`;
+    }
+    const sc = S.chains.find((x) => x.id === ui.chainId) || S.chains[0];
+    if (ui.chainId !== sc.id) ui.pendingChain = null;
+    ui.chainId = sc.id;
+    const pc = ui.pendingChain && ui.pendingChain.id === sc.id ? ui.pendingChain : null;
+    const c = pc ? { ...pc, status: sc.status, current: sc.current, steps: pc.steps.map((s) => ({ ...s, taskId: (sc.steps.find((x) => x.id === s.id) || {}).taskId })) } : sc;
+    const locked = c.status === 'running';
+    const sel = c.steps.find((s) => s.id === ui.stepId) || c.steps[0];
+    if (sel) ui.stepId = sel.id;
+    const groups = chainGroups(c.steps);
+    const stepStatus = (s) => { const t = s.taskId && S.tasks.find((x) => x.id === s.taskId); return t ? t : null; };
+    const stepCard = (s, i) => {
+      const t = stepStatus(s);
+      const a = s.agentId === 'me' ? null : agent(s.agentId);
+      const st = t ? STATUS[t.status] || STATUS.new : null;
+      return `<button class="step ${sel && sel.id === s.id ? 'sel' : ''} ${t && t.status === 'running' ? 'run' : ''}" data-step="${s.id}">
+        <div class="k">${ar(i + 1)}${st ? ` · <span class="pill ${st[1]}" style="font-size:11px;padding:1px 8px">${st[0]}</span>` : ''}</div>
+        <div class="who">${avatar(a)}${a ? `<span>${esc(a.name)}</span>` : ''}</div>
+        <div class="p">${esc(s.title || s.prompt || 'بدون طلب بعد')}</div>
+      </button>`;
+    };
+    const flow = groups.map((g, gi) => {
+      const inner = g.length > 1 ? `<div class="group"><div class="gl">سوة بنفس الوقت</div>${g.map((x) => stepCard(x.s, x.i)).join('')}</div>` : stepCard(g[0].s, g[0].i);
+      const next = groups[gi + 1];
+      const link = next ? `<div class="link"><i></i><button class="btn sm" data-act="toggleMode" data-step="${next[0].s.id}" ${locked ? 'disabled' : ''}>ورا بعض</button></div>` : '';
+      // داخل المجموعة: زر يفصل الخطوة
+      return inner + link;
+    }).join('');
+    const statusLine = { idle: 'جاهزة', running: 'تشتغل · المرحلة ' + ar((c.current || 0) + 1) + ' من ' + ar(groups.length), paused: 'وكفت تنتظرك', done: 'خلصت' }[c.status] || '';
+    const side = sel ? `<aside class="side" style="border-left:0;border-right:1px solid var(--line)">
+      <div class="help">الخطوة المختارة</div>
+      <label class="fld" for="stTitle">العنوان<input id="stTitle" class="inp" data-stf="title" value="${esc(sel.title)}" ${locked ? 'disabled' : ''}></label>
+      <label class="fld" for="stAgent">منو يسويها<select id="stAgent" data-stf="agentId" ${locked ? 'disabled' : ''}>${S.agents.map((x) => `<option value="${esc(x.id)}" ${x.id === sel.agentId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="me" ${sel.agentId === 'me' ? 'selected' : ''}>أنا (محطة موافقة)</option></select></label>
+      <label class="fld" for="stPrompt">${sel.agentId === 'me' ? 'شنو تراجع' : 'الطلب'}<textarea id="stPrompt" class="inp" rows="5" data-stf="prompt" ${locked ? 'disabled' : ''}>${esc(sel.prompt)}</textarea></label>
+      ${c.steps.indexOf(sel) > 0 ? `<div class="fld">يبدي<div class="seg" style="grid-template-columns:1fr 1fr"><button type="button" class="${sel.mode !== 'with' ? 'on' : ''}" data-stm="after" ${locked ? 'disabled' : ''}>بعد اللي قبله</button><button type="button" class="${sel.mode === 'with' ? 'on' : ''}" data-stm="with" ${locked ? 'disabled' : ''}>ويا اللي قبله</button></div></div>
+      <label class="check" for="stPrev">ياخذ شغل الخطوات اللي قبله<input id="stPrev" type="checkbox" data-stf="takesPrev" ${sel.takesPrev !== false ? 'checked' : ''} ${locked ? 'disabled' : ''}></label>` : ''}
+      <label class="check" for="stStop">توكف السلسلة إذا صار خطأ<input id="stStop" type="checkbox" data-stf="stopOnError" ${sel.stopOnError !== false ? 'checked' : ''} ${locked ? 'disabled' : ''}></label>
+      <div class="row"><button class="btn" data-act="moveStep" data-dir="-1" ${locked ? 'disabled' : ''}>← قدّمها</button><button class="btn" data-act="moveStep" data-dir="1" ${locked ? 'disabled' : ''}>أخّرها →</button><button class="btn danger" data-act="removeStep" ${locked ? 'disabled' : ''}>حذف الخطوة</button></div>
+      ${sel.taskId ? `<button class="btn" data-act="openTask" data-id="${sel.taskId}">افتح تاسك هاي الخطوة</button>` : ''}
+    </aside>` : '';
+    return `<div class="split"><div style="flex:1;min-width:0;padding:28px 32px;display:flex;flex-direction:column;gap:20px;overflow-y:auto">
+      <div class="tabs">${S.chains.map((x) => `<button class="chip ${x.id === c.id ? 'on' : ''}" data-chain="${x.id}">${esc(x.name)}</button>`).join('')}<button class="chip" data-act="newChain">+ جديدة</button></div>
+      <header class="head">
+        <div style="flex:1;min-width:260px"><label class="sr" for="chName">اسم السلسلة</label><input id="chName" class="inp" style="font-size:22px;font-weight:800;border-color:transparent;background:none;padding:0;width:100%" data-chname="1" value="${esc(c.name)}" ${locked ? 'disabled' : ''}>
+          <div class="sub">${ar(c.steps.length)} خطوات · ${statusLine}</div></div>
+        <div class="row">
+          <button class="btn" data-act="addStep" ${locked ? 'disabled' : ''}>+ خطوة</button>
+          ${c.status === 'running' ? `<button class="btn" data-act="stopChain">إيقاف السلسلة</button>` : `<button class="btn pri" data-act="runChain" ${c.steps.length && c.steps.every((s) => s.prompt.trim() || s.agentId === 'me') ? '' : 'disabled'}>${c.status === 'paused' ? 'كمّل السلسلة' : 'شغّل السلسلة'}</button>`}
+          <button class="btn danger" data-act="deleteChain" ${locked ? 'disabled' : ''}>حذف</button>
+        </div>
+      </header>
+      <div class="card"><div class="flow">${flow || '<div class="empty" style="width:100%">ضيف أول خطوة</div>'}</div></div>
+      <div class="legend"><span>خط = الخطوة تبدي من تخلص اللي قبلها</span><span>الإطار المنقط = يشتغلون سوة</span><span>من الإعدادات على اليسار تختار "يبدي ويا اللي قبله" حتى تخليهم سوة</span></div>
+    </div>${side}</div>`;
+  }
+
+  // ---------- الإعدادات ----------
+  function viewSettings() {
+    const st = S.settings;
+    const msg = ui.settingsMsg;
+    return `<header class="head"><h1>الإعدادات</h1></header>
+    <section class="card" style="padding:24px;display:flex;flex-direction:column;gap:18px;max-width:680px">
+      <label class="fld" for="sOwner">اسمك (الـ agents يحاجوك بيه)<input id="sOwner" class="inp" data-set="ownerName" value="${esc(st.ownerName)}"></label>
+      <label class="fld" for="sMax">كم agent يشتغلون بنفس الوقت<select id="sMax" data-set="maxConcurrent">${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${Number(st.maxConcurrent) === n ? 'selected' : ''}>${ar(n)}</option>`).join('')}</select>
+        <span class="help">كلهم يسحبون من نفس حدود اشتراكك، فكل ما كثّرت يخلص الحد أسرع. الزايد ينتظر بالدور.</span></label>
+      <div class="fld">مكان Claude Code
+        <div class="row" style="flex-wrap:nowrap"><input id="sPath" class="inp mono" style="flex:1" data-set="claudePath" value="${esc(st.claudePath)}" placeholder="تلقائي"><button class="btn" data-act="pickClaude">اختار</button></div>
+        <span class="help">خليه فارغ حتى يلگاه التطبيق بنفسه. التطبيق يستخدم Claude Code اللي على حاسبتك ونفس اشتراكك.</span></div>
+      <div class="row"><button class="btn dark" data-act="testClaude">افحص الاتصال</button><button class="btn" data-act="openLog">افتح سجل التشغيل</button>${S.exeFound ? '<span class="pill st-done">لگيته</span>' : '<span class="pill st-err">ما لگيته</span>'}</div>
+      ${loginBanner()}
+      <div class="row" style="border-top:1px solid var(--line2);padding-top:16px"><span>الإصدار <span class="mono">${esc(S.app ? S.app.version : '')}</span></span><span class="muted" style="font-size:13px">${esc(updText())}</span><button class="btn sm" data-act="checkUpdate">افحص التحديثات</button></div>
+      ${msg ? `<div class="${msg.ok ? 'okbox' : 'errbox'}">${esc(msg.text)}</div>` : ''}
+    </section>`;
+  }
+
+  // ---------- الأحداث ----------
+  document.addEventListener('input', (e) => {
+    const el = e.target;
+    if (el.dataset.draft) ui.drafts[el.dataset.draft] = el.value;
+    if (el.dataset.adf && ui.agentDraft) { ui.agentDraft[el.dataset.adf] = el.type === 'checkbox' ? el.checked : el.value; refreshSave(); }
+    if (el.dataset.adw && ui.agentDraft) { ui.agentDraft.workspace[el.dataset.adw] = el.value; refreshSave(); }
+    if (el.dataset.stf) editStep({ [el.dataset.stf]: el.type === 'checkbox' ? el.checked : el.value }, el.tagName === 'SELECT' || el.type === 'checkbox');
+    if (el.dataset.chname) editChain({ name: el.value });
+    if (el.dataset.taskEdit) debounce('te' + el.dataset.taskEdit, () => act('updateTask', { id: el.dataset.taskEdit, patch: { prompt: el.value, title: el.value.split('\n')[0].slice(0, 120) } }), 400);
+  });
+  document.addEventListener('change', (e) => {
+    const el = e.target;
+    if (el.dataset.set) act('saveSettings', { settings: { [el.dataset.set]: el.value } });
+    if (el.dataset.taskAgent) act('updateTask', { id: el.dataset.taskAgent, patch: { agentId: el.value } });
+    if (el.dataset.adf && el.type === 'checkbox') render();
+    if (el.dataset.draft && el.tagName === 'SELECT') ui.drafts[el.dataset.draft] = el.value;
+  });
+  function refreshSave() {
+    const b = document.querySelector('[data-act="saveAgent"]');
+    const a = ui.agentDraft && agent(ui.agentDraft.id);
+    if (b && a) b.disabled = agentKey(ui.agentDraft) === agentKey(a);
+  }
+  const timers = {};
+  function debounce(k, fn, ms) { clearTimeout(timers[k]); timers[k] = setTimeout(fn, ms); }
+
+  function cloneChain(c) { return JSON.parse(JSON.stringify(c)); }
+  function editable() {
+    if (ui.pendingChain && ui.pendingChain.id === ui.chainId) return ui.pendingChain;
+    const sc = S.chains.find((x) => x.id === ui.chainId);
+    ui.pendingChain = sc ? cloneChain(sc) : null;
+    return ui.pendingChain;
+  }
+  function commitChain(now) {
+    const ver = ++ui.chainVer;
+    debounce('chain', () => {
+      if (!ui.pendingChain) return;
+      act('saveChain', { chain: cloneChain(ui.pendingChain) }).then(() => setTimeout(() => { if (ver === ui.chainVer) ui.pendingChain = null; }, 400));
+    }, now ? 0 : 400);
+  }
+  function editChain(patch, now) {
+    const c = editable(); if (!c) return;
+    Object.assign(c, patch);
+    commitChain(now);
+  }
+  function editStep(patch, rerender) {
+    const c = editable(); if (!c) return;
+    const s = c.steps.find((x) => x.id === ui.stepId); if (!s) return;
+    Object.assign(s, patch);
+    commitChain(rerender);
+    if (rerender) render();
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && ui.modal) { ui.modal = null; render(); }
+    if (e.key === 'Enter' && !e.shiftKey && e.target.tagName === 'TEXTAREA' && e.target.closest('form[data-form="chat"]')) {
+      e.preventDefault(); e.target.closest('form').requestSubmit();
+    }
+  });
+
+
+  document.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = e.target, kind = f.dataset.form;
+    const submitRun = e.submitter ? e.submitter.dataset.run : '0';
+    if (kind === 'addTask') {
+      const title = (ui.drafts.newTitle || '').trim(); if (!title) return;
+      const agentId = ui.drafts.newAgent || (S.agents[0] && S.agents[0].id);
+      act('addTask', { title, agentId, project: ui.drafts.newProject || '', run: submitRun === '1' });
+      ui.drafts.newTitle = ''; render();
+    } else if (kind === 'quickAdd') {
+      const title = (ui.drafts.qTitle || '').trim(); if (!title) return;
+      const agentId = ui.drafts.qAgent || ui.modal.agentId || (S.agents[0] && S.agents[0].id);
+      act('addTask', { title, agentId, project: ui.drafts.qProject || '', run: submitRun === '1' });
+      ui.drafts.qTitle = ''; ui.modal = null; render();
+    } else if (kind === 'chat') {
+      const id = f.dataset.id, k = 'chat-' + id, text = (ui.drafts[k] || '').trim(); if (!text) return;
+      act('sendChat', { id, text }); ui.drafts[k] = ''; render();
+    } else if (kind === 'taskReply') {
+      const id = f.dataset.id, k = 'reply-' + id, text = (ui.drafts[k] || '').trim(); if (!text) return;
+      act('resumeTask', { id, message: text }); ui.drafts[k] = ''; render();
+    }
+  });
+
+  document.addEventListener('click', async (e) => {
+    const t = e.target;
+    if (t.classList && t.classList.contains('modal-bg')) { ui.modal = null; return render(); }
+    const go = t.closest('[data-go]');
+    if (go) { ui.view = go.dataset.go; ui.modal = null; ui.settingsMsg = null; if (!ui.view.startsWith('agent:')) ui.agentDraft = null; return render(); }
+    const fl = t.closest('[data-filter]'); if (fl) { ui.filter = fl.dataset.filter; return render(); }
+    const ch = t.closest('[data-chain]'); if (ch) { ui.chainId = ch.dataset.chain; ui.stepId = null; ui.pendingChain = null; return render(); }
+    const stp = t.closest('[data-step]:not([data-act])'); if (stp) { ui.stepId = stp.dataset.step; return render(); }
+    const stm = t.closest('[data-stm]'); if (stm) return editStep({ mode: stm.dataset.stm }, true);
+    const ad = t.closest('[data-ad]');
+    if (ad && ui.agentDraft) {
+      const v = ad.dataset.v;
+      if (ad.dataset.ad === 'model') ui.agentDraft.model = v;
+      if (ad.dataset.ad === 'color') ui.agentDraft.color = v;
+      if (ad.dataset.ad === 'wstype') ui.agentDraft.workspace.type = v;
+      return render();
+    }
+    const b = t.closest('[data-act]'); if (!b || b.disabled) return;
+    const id = b.dataset.id;
+    switch (b.dataset.act) {
+      case 'closeModal': ui.modal = null; return render();
+      case 'openTask': ui.modal = { type: 'task', id }; return render();
+      case 'quickAdd': ui.modal = { type: 'quick', agentId: b.dataset.agent }; if (b.dataset.agent) ui.drafts.qAgent = b.dataset.agent; render(); setTimeout(() => { const q = document.getElementById('qTitle'); if (q) q.focus(); }, 0); return;
+      case 'runTask': case 'stopTask': case 'allowTask': case 'finishTask': case 'reopenTask': case 'resumeTask':
+        return act(b.dataset.act, { id });
+      case 'deleteTask': if (confirm('تحذف هاي التاسك؟')) { ui.modal = null; act('deleteTask', { id }); } return;
+      case 'openPath': return act('openPath', { p: b.dataset.p });
+      case 'addAgent': { const nid = await act('addAgent'); ui.view = 'agent:' + nid; ui.agentDraft = null; return; }
+      case 'deleteAgent': if (confirm('تحذف هذا الـ agent؟ تاسكاته تبقى.')) { act('deleteAgent', { id }); ui.view = 'ops'; ui.agentDraft = null; } return;
+      case 'pickAvatar': return act('pickAvatar', { id });
+      case 'clearAvatar': { const a = agent(ui.agentDraft.id); act('saveAgent', { agent: { id: a.id, avatar: null } }); return; }
+      case 'pickFolder': return act('pickFolder', { id });
+      case 'saveAgent': { const d = ui.agentDraft; const a = agent(d.id); const payload = { ...d }; delete payload.chat; payload.avatar = a.avatar; if (d.workspace.type === 'local') payload.workspace = { ...d.workspace, folder: a.workspace.folder }; await act('saveAgent', { agent: payload }); ui.agentDraft = null; return render(); }
+      case 'newChat': if (confirm('تبدي محادثة جديدة؟ القديمة تنمسح.')) act('newChat', { id }); return;
+      case 'stopChat': return act('stopChat', { id });
+      case 'pickClaude': return act('pickClaude');
+      case 'openLog': return act('openLog');
+      case 'checkUpdate': return act('checkUpdate');
+      case 'applyUpdate': return act('applyUpdate');
+      case 'openRelease': return act('openUrl', { url: S.app.update.url });
+      case 'openLogin': return act('openLogin');
+      case 'loginDone': return act('loginDone');
+      case 'testClaude': { ui.settingsMsg = { ok: true, text: 'دا أفحص…' }; render(); const r = await act('testClaude'); ui.settingsMsg = r.ok ? { ok: true, text: 'شغّال: ' + r.text } : { ok: false, text: r.text }; return render(); }
+      case 'newChain': {
+        const c = { id: uid(), name: 'سلسلة جديدة', steps: [{ id: uid(), title: '', prompt: '', agentId: S.agents[0] ? S.agents[0].id : 'me', mode: 'after', takesPrev: true, stopOnError: true }] };
+        ui.pendingChain = null; await act('saveChain', { chain: c }); ui.chainId = c.id; ui.stepId = c.steps[0].id; return render();
+      }
+      case 'addStep': { const c = editable(); const s = { id: uid(), title: '', prompt: '', agentId: S.agents[0] ? S.agents[0].id : 'me', mode: 'after', takesPrev: true, stopOnError: true }; c.steps.push(s); ui.stepId = s.id; editChain({}, true); return render(); }
+      case 'removeStep': { const c = editable(); c.steps = c.steps.filter((s) => s.id !== ui.stepId); if (c.steps[0]) c.steps[0].mode = 'after'; ui.stepId = null; editChain({}, true); return render(); }
+      case 'moveStep': { const c = editable(); const i = c.steps.findIndex((s) => s.id === ui.stepId); const j = i + Number(b.dataset.dir); if (i < 0 || j < 0 || j >= c.steps.length) return; [c.steps[i], c.steps[j]] = [c.steps[j], c.steps[i]]; c.steps[0].mode = 'after'; editChain({}, true); return render(); }
+      case 'toggleMode': { const c = editable(); const s = c.steps.find((x) => x.id === b.dataset.step); if (s) { s.mode = s.mode === 'with' ? 'after' : 'with'; editChain({}, true); render(); } return; }
+      case 'runChain': if (ui.pendingChain) { clearTimeout(timers.chain); await act('saveChain', { chain: cloneChain(ui.pendingChain) }); ui.pendingChain = null; } return act('runChain', { id: ui.chainId });
+      case 'stopChain': return act('stopChain', { id: ui.chainId });
+      case 'deleteChain': if (confirm('تحذف السلسلة؟')) { act('deleteChain', { id: ui.chainId }); ui.chainId = null; ui.pendingChain = null; } return;
+    }
+  });
+
+  // ---------- البداية ----------
+  api.onState((s) => { S = s; scheduleRender(); });
+  let raf = null;
+  function scheduleRender() {
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = null;
+      // لا تعيد الرسم إذا المستخدم دا يكتب بخانة حرة بنفس اللحظة… نعيد بس نحافظ على المؤشر
+      render();
+    });
+  }
+  act('getState').then((s) => { S = s; render(); });
+})();

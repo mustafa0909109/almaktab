@@ -1,0 +1,486 @@
+const { app, BrowserWindow, ipcMain, dialog, nativeImage, shell, Notification } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { execFile } = require('child_process');
+const { resolveClaude, runClaude, killTree, claudeVersion, describeTool } = require('./claude');
+
+const WAIT_MARK = '[ينتظر_ردك]';
+let win;
+let dataFile;
+let state;
+const procs = new Map(); // id -> child
+
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const now = () => Date.now();
+const today = () => new Date().toISOString().slice(0, 10);
+
+function defaultState() {
+  const a = (id, name, role, model, personality, color) => ({
+    id, name, role, model, personality, color, avatar: null,
+    workspace: { type: 'local', folder: '', repo: '', branch: 'agent/' + id },
+    safe: true, chat: { sessionId: null, messages: [] }
+  });
+  return {
+    v: 1,
+    settings: { maxConcurrent: 2, claudePath: '', ownerName: 'مصطفى' },
+    agents: [
+      a('medmax-dev', 'مبرمج medmax', 'مطوّر منصة medmax: البرمجة والتصميم وكل تفاصيل المنصة', 'opus', 'دقيق وهادئ، يحاجيني بالعراقي ويختصر، يسألني قبل أي تغيير كبير.', 'blue'),
+      a('medmax-editor', 'مونتير medmax', 'محرر بوسترات وفيديوات منصة medmax', 'sonnet', 'مبدع وسريع، يطلع أكثر من نسخة حتى أختار.', 'amber'),
+      a('assistant', 'المساعد الشخصي', 'الملازم وتصميمها والملفات والمساعدة العامة', 'sonnet', 'مرتب ومختصر، يستخدم خط القاهرة العريض بالملفات العربية ويضيف "إعداد: مصطفى عبد".', 'green'),
+      a('my-dev', 'مبرمجي الشخصي', 'يبرمج مشاريع خاصة', 'opus', 'عملي ويشرح خطواته باختصار.', 'gray')
+    ],
+    tasks: [],
+    chains: [],
+    events: [],
+    usage: {}
+  };
+}
+
+function load() {
+  dataFile = path.join(app.getPath('userData'), 'almaktab.json');
+  try { state = JSON.parse(fs.readFileSync(dataFile, 'utf8')); } catch { state = defaultState(); }
+  // أي شي كان يشتغل من قبل لا يتسكر التطبيق
+  for (const t of state.tasks) if (t.status === 'running') { t.status = 'error'; t.error = 'انقطع لأن التطبيق تسكّر. اضغط "كمّل" حتى يرجع يشتغل.'; }
+  for (const ag of state.agents) { ag.chat.running = false; ag.chat.queue = []; }
+}
+
+let saveTimer = null, sendTimer = null;
+function changed() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try { fs.writeFileSync(dataFile + '.tmp', JSON.stringify(state)); fs.renameSync(dataFile + '.tmp', dataFile); } catch (e) { console.error(e); }
+  }, 400);
+  if (!sendTimer) sendTimer = setTimeout(() => { sendTimer = null; push(); }, 120);
+}
+const UPD = (global.__almaktab && global.__almaktab.updater) || null;
+if (UPD) UPD.onChange = () => { if (!sendTimer) sendTimer = setTimeout(() => { sendTimer = null; push(); }, 120); };
+function snapshot() {
+  return { ...state, running: [...procs.keys()], exeFound: !!resolveClaude(state.settings.claudePath), app: UPD ? { version: UPD.version, update: UPD.status } : { version: app.getVersion(), update: { state: 'idle' } } };
+}
+function push() {
+  if (!win || win.isDestroyed()) return;
+  win.webContents.send('state', snapshot());
+}
+
+function event(text, agentId) {
+  state.events.unshift({ id: uid(), ts: now(), text, agentId });
+  state.events = state.events.slice(0, 150);
+}
+function notify(title, body) {
+  try { if (Notification.isSupported() && (!win || !win.isFocused())) new Notification({ title, body }).show(); } catch {}
+}
+
+const agentById = (id) => state.agents.find((a) => a.id === id);
+const taskById = (id) => state.tasks.find((t) => t.id === id);
+
+// ---------- مكان الشغل ----------
+function git(args, cwd) {
+  return new Promise((res, rej) => execFile('git', args, { cwd, windowsHide: true, maxBuffer: 1 << 24 }, (e, out, err) => (e ? rej(new Error((err || e.message).trim())) : res(out))));
+}
+async function prepareWorkspace(ag) {
+  const ws = ag.workspace;
+  if (ws.type === 'cloud') {
+    if (!ws.repo) throw new Error('ما محدد مستودع لهذا الـ agent');
+    const dir = path.join(app.getPath('userData'), 'workspaces', ag.id);
+    let url = ws.repo.trim();
+    if (!/^(https?:|git@)/.test(url)) url = 'https://' + url.replace(/^\/+/, '');
+    if (!fs.existsSync(path.join(dir, '.git'))) {
+      fs.mkdirSync(path.dirname(dir), { recursive: true });
+      await git(['clone', url, dir]);
+    }
+    const branch = ws.branch || 'agent/' + ag.id;
+    await git(['fetch', 'origin'], dir).catch(() => {});
+    try { await git(['checkout', branch], dir); }
+    catch { try { await git(['checkout', '-b', branch, 'origin/' + branch], dir); } catch { await git(['checkout', '-b', branch], dir); } }
+    await git(['pull', '--ff-only', 'origin', branch], dir).catch(() => {});
+    return { cwd: dir, branch };
+  }
+  let folder = ws.folder;
+  if (!folder) { folder = path.join(app.getPath('documents'), 'Almaktab', ag.id); ws.folder = folder; }
+  fs.mkdirSync(folder, { recursive: true });
+  return { cwd: folder };
+}
+
+function instructions(ag, wsInfo) {
+  const owner = state.settings.ownerName || 'صاحب المكتب';
+  return [
+    '[تعليماتك الثابتة]',
+    `انت "${ag.name}". دورك: ${ag.role}.`,
+    ag.personality ? `طابعك وأسلوبك: ${ag.personality}` : '',
+    `تشتغل لـ ${owner} داخل الفولدر: ${wsInfo.cwd}`,
+    wsInfo.branch ? `هذا مستودع Git. اشتغل على الفرع ${wsInfo.branch} فقط، ومن تخلص سوّي commit وpush لنفس الفرع (git push origin ${wsInfo.branch}). لا تلمس الفرع الأساسي.` : '',
+    'قسّم شغلك لخطوات بأداة TodoWrite وحدّثها أول بأول حتى يبين تقدمك بغرفة العمليات.',
+    `إذا احتجت قرار أو موافقة، اكتب سؤالك بوضوح وخلّي آخر سطر بردك بالضبط: ${WAIT_MARK}`,
+    'ردودك بالعربي ومختصرة. بنهاية الشغل اكتب ملخص قصير لشنو سويت ووين الملفات.',
+    ''
+  ].filter(Boolean).join('\n');
+}
+
+// ---------- تشغيل التاسكات ----------
+function runningCount() { return state.tasks.filter((t) => t.status === 'running').length; }
+
+function schedule() {
+  const max = Math.max(1, Number(state.settings.maxConcurrent) || 1);
+  for (const t of state.tasks.filter((x) => x.status === 'queued').sort((a, b) => a.queuedAt - b.queuedAt)) {
+    if (runningCount() >= max) break;
+    const busy = state.tasks.some((x) => x.status === 'running' && x.agentId === t.agentId);
+    if (busy) continue;
+    start(t, t.pendingMessage || null, t.pendingBypass);
+  }
+}
+
+async function start(t, message, bypassOnce) {
+  const ag = agentById(t.agentId);
+  if (!ag) { t.status = 'error'; t.error = 'الـ agent انحذف'; return changed(); }
+  const exe = resolveClaude(state.settings.claudePath);
+  if (!exe) { t.status = 'error'; t.error = 'ما لگيت Claude Code. افتح الإعدادات وحدد مكانه.'; return changed(); }
+  t.status = 'running'; t.error = null; t.startedAt = t.startedAt || now(); t.pendingMessage = null; t.pendingBypass = false; t.waitReason = null; t.denials = [];
+  changed();
+  let wsInfo;
+  try { wsInfo = await prepareWorkspace(ag); } catch (e) { t.status = 'error'; t.error = 'مشكلة بمكان الشغل: ' + e.message; event(`${ag.name}: ما گدر يجهز مكان الشغل`, ag.id); return changed(); }
+  t.cwd = wsInfo.cwd;
+  let prompt;
+  if (t.sessionId && message) { prompt = message; addLog(t, 'me', message); }
+  else if (t.sessionId) prompt = 'كمّل من وين ما وكفت.';
+  else {
+    prompt = instructions(ag, wsInfo) + '\n[التاسك]\n' + t.prompt + (t.context ? '\n\n[شغل الخطوات اللي قبلك]\n' + t.context : '');
+    event(`${ag.name} بدأ: ${t.title}`, ag.id);
+  }
+  let gotResult = false;
+  const runId = logRun('task ' + t.title, exe, wsInfo.cwd);
+  const child = runClaude({
+    exe, cwd: wsInfo.cwd, prompt, model: ag.model, resume: t.sessionId, safe: ag.safe,
+    allowPush: ag.workspace.type === 'cloud', bypassOnce, onLine: (l) => logLine(runId, l),
+    onEvent: (ev) => { if (ev.type === 'result') gotResult = true; onTaskEvent(t, ev); },
+    onExit: (code, stderr) => {
+      logLine(runId, 'exit ' + code + (stderr ? '\nstderr: ' + stderr : ''));
+      procs.delete('t:' + t.id);
+      if (t.status === 'running') {
+        if (t.stopped) { t.status = 'stopped'; t.stopped = false; }
+        else if (!gotResult) { t.status = 'error'; t.error = (stderr || 'وكف بدون سبب واضح').trim().slice(-600); event(`${ag.name}: صار خطأ بـ "${t.title}"`, ag.id); notify(ag.name, 'صار خطأ: ' + t.title); }
+      }
+      t.stopped = false;
+      changed(); schedule(); afterTask(t);
+    }
+  });
+  procs.set('t:' + t.id, child);
+  changed();
+}
+
+function addLog(t, kind, text) {
+  t.log = t.log || [];
+  t.log.push({ ts: now(), kind, text: String(text).slice(0, 4000) });
+  if (t.log.length > 400) t.log = t.log.slice(-400);
+}
+
+function addUsage(u) {
+  if (!u) return;
+  const d = today();
+  const cur = state.usage[d] || { input: 0, output: 0, runs: 0 };
+  cur.input += (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+  cur.output += u.output_tokens || 0;
+  cur.runs += 1;
+  state.usage[d] = cur;
+  const keys = Object.keys(state.usage).sort();
+  while (keys.length > 31) delete state.usage[keys.shift()];
+}
+
+function onTaskEvent(t, ev) {
+  const ag = agentById(t.agentId);
+  if (ev.type === 'system' && ev.subtype === 'init') {
+    t.sessionId = ev.session_id || t.sessionId; if (ev.model) t.model = ev.model;
+  } else if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
+    for (const c of ev.message.content) {
+      if (c.type === 'text' && c.text.trim()) addLog(t, 'text', c.text.trim());
+      else if (c.type === 'tool_use') {
+        if (c.name === 'TodoWrite' && c.input && Array.isArray(c.input.todos)) {
+          t.todos = c.input.todos.map((x) => ({ text: x.content, active: x.activeForm, status: x.status }));
+        } else addLog(t, 'tool', describeTool(c.name, c.input));
+      }
+    }
+  } else if (ev.type === 'result') {
+    t.sessionId = ev.session_id || t.sessionId;
+    addUsage(ev.usage);
+    let res = String(ev.result || '').trim();
+    checkLogin(res, ev.is_error);
+    const denials = Array.isArray(ev.permission_denials) ? ev.permission_denials : [];
+    if (ev.is_error || (ev.subtype && ev.subtype !== 'success')) {
+      t.status = 'error'; t.error = res || ev.subtype || 'خطأ';
+      event(`${ag.name}: صار خطأ بـ "${t.title}"`, ag.id); notify(ag.name, 'صار خطأ: ' + t.title);
+    } else if (denials.length) {
+      t.status = 'waiting'; t.waitReason = 'permission';
+      t.denials = denials.map((d) => describeTool(d.tool_name, d.tool_input));
+      t.result = res;
+      event(`${ag.name} يحتاج موافقتك بـ "${t.title}"`, ag.id); notify(ag.name, 'يحتاج موافقتك');
+    } else if (res.includes(WAIT_MARK)) {
+      t.status = 'waiting'; t.waitReason = 'question'; t.result = res.replace(WAIT_MARK, '').trim();
+      event(`${ag.name} يسألك بـ "${t.title}"`, ag.id); notify(ag.name, 'عنده سؤال إلك');
+    } else {
+      t.status = 'done'; t.result = res; t.doneAt = now();
+      if (t.todos) t.todos = t.todos.map((x) => ({ ...x, status: 'completed' }));
+      event(`${ag.name} خلص: ${t.title}`, ag.id); notify(ag.name, 'خلص: ' + t.title);
+    }
+    if (res) addLog(t, 'result', res.replace(WAIT_MARK, '').trim());
+    if (t.replyToChat && ag) { ag.chat.messages.push({ role: 'agent', text: res.replace(WAIT_MARK, '').trim() || '…', ts: now() }); t.replyToChat = false; }
+  }
+  changed();
+}
+
+function stopTask(t) {
+  const c = procs.get('t:' + t.id);
+  if (c) { t.stopped = true; killTree(c); }
+  else if (t.status === 'queued') { t.status = 'new'; }
+  changed();
+}
+
+function enqueue(t, message, bypass) {
+  t.status = 'queued'; t.queuedAt = now(); t.pendingMessage = message || null; t.pendingBypass = !!bypass;
+  changed(); schedule();
+}
+
+// ---------- السلاسل ----------
+function groupsOf(chain) {
+  const groups = [];
+  for (const s of chain.steps) {
+    if (s.mode === 'with' && groups.length) groups[groups.length - 1].push(s);
+    else groups.push([s]);
+  }
+  return groups;
+}
+
+function startGroup(chain) {
+  const groups = groupsOf(chain);
+  const g = groups[chain.current];
+  if (!g) { chain.status = 'done'; event(`السلسلة "${chain.name}" خلصت`); notify('المكتب', `السلسلة "${chain.name}" خلصت`); return changed(); }
+  const prev = chain.current > 0 ? groups[chain.current - 1] : [];
+  const context = prev.map((s) => {
+    const t = taskById(s.taskId); if (!t) return '';
+    const who = s.agentId === 'me' ? state.settings.ownerName : (agentById(s.agentId) || {}).name;
+    return `— ${who}${t.cwd ? ' (فولدره: ' + t.cwd + ')' : ''}:\n${t.result || t.note || 'خلص'}`;
+  }).filter(Boolean).join('\n\n');
+  for (const s of g) {
+    const t = {
+      id: uid(), title: s.title || s.prompt.slice(0, 60), prompt: s.prompt, agentId: s.agentId,
+      project: chain.name, chainId: chain.id, stepId: s.id, createdAt: now(), log: [],
+      context: s.takesPrev !== false ? context : ''
+    };
+    state.tasks.push(t);
+    s.taskId = t.id;
+    if (s.agentId === 'me') { t.status = 'waiting'; t.waitReason = 'approval'; notify('المكتب', 'سلسلة "' + chain.name + '" تنتظر موافقتك'); }
+    else enqueue(t);
+  }
+  changed();
+}
+
+function afterTask(t) {
+  if (!t.chainId) return;
+  const chain = state.chains.find((c) => c.id === t.chainId);
+  if (!chain || chain.status !== 'running') return;
+  const g = groupsOf(chain)[chain.current] || [];
+  const tasks = g.map((s) => taskById(s.taskId));
+  const step = chain.steps.find((s) => s.id === t.stepId);
+  if (t.status === 'error' && step && step.stopOnError !== false) { chain.status = 'paused'; event(`السلسلة "${chain.name}" وكفت تنتظرك`); changed(); return; }
+  if (tasks.every((x) => x && (x.status === 'done' || (x.status === 'error' && chain.steps.find((s) => s.id === x.stepId).stopOnError === false)))) {
+    chain.current += 1; startGroup(chain);
+  }
+}
+
+// ---------- المحادثة ----------
+async function sendChat(ag, text, queued) {
+  const waiting = state.tasks.find((t) => t.agentId === ag.id && t.status === 'waiting' && t.sessionId);
+  if (!queued && waiting) { ag.chat.messages.push({ role: 'me', text, ts: now() }); waiting.replyToChat = true; enqueue(waiting, text, false); return; }
+  if (!queued) ag.chat.messages.push({ role: 'me', text, ts: now() });
+  if (ag.chat.running) { ag.chat.queue = (ag.chat.queue || []).concat(text); return changed(); }
+  const exe = resolveClaude(state.settings.claudePath);
+  if (!exe) { ag.chat.messages.push({ role: 'sys', text: 'ما لگيت Claude Code على الحاسبة. حدد مكانه من الإعدادات.', ts: now() }); return changed(); }
+  ag.chat.running = true; ag.chat.startedAt = now(); changed();
+  let wsInfo;
+  try { wsInfo = await prepareWorkspace(ag); } catch (e) { ag.chat.running = false; ag.chat.messages.push({ role: 'sys', text: 'مشكلة بمكان الشغل: ' + e.message, ts: now() }); return changed(); }
+  const prompt = ag.chat.sessionId ? text : instructions(ag, wsInfo) + '\n[محادثة]\n' + text;
+  let gotEvent = false, lastText = '';
+  const runId = logRun('chat ' + ag.name, exe, wsInfo.cwd);
+  const watchdog = setTimeout(() => {
+    if (!gotEvent && ag.chat.running) { ag.chat.messages.push({ role: 'sys', text: 'صارت دقيقة وClaude Code بعده ما بدأ يرد. إذا بقى هيج اضغط إيقاف وافتح سجل التشغيل من الإعدادات.', ts: now() }); changed(); }
+  }, 60000);
+  const child = runClaude({
+    exe, cwd: wsInfo.cwd, prompt, model: ag.model, resume: ag.chat.sessionId, safe: ag.safe, allowPush: ag.workspace.type === 'cloud',
+    onLine: (l) => logLine(runId, l),
+    onEvent: (ev) => {
+      gotEvent = true;
+      if (ev.type === 'system' && ev.subtype === 'init') ag.chat.sessionId = ev.session_id;
+      else if (ev.type === 'assistant' && ev.message) {
+        for (const c of ev.message.content || []) {
+          if (c.type === 'tool_use' && c.name !== 'TodoWrite') ag.chat.messages.push({ role: 'tool', text: describeTool(c.name, c.input), ts: now() });
+          else if (c.type === 'text' && c.text.trim()) { lastText = c.text.replace(WAIT_MARK, '').trim(); ag.chat.messages.push({ role: 'agent', text: lastText, ts: now() }); }
+        }
+      } else if (ev.type === 'result') {
+        ag.chat.sessionId = ev.session_id || ag.chat.sessionId; addUsage(ev.usage);
+        const res = String(ev.result || '').replace(WAIT_MARK, '').trim();
+        checkLogin(res, ev.is_error);
+        if (ev.is_error) ag.chat.messages.push({ role: 'sys', text: res || 'صار خطأ', ts: now() });
+        else if (res && res !== lastText) ag.chat.messages.push({ role: 'agent', text: res, ts: now() });
+      }
+      changed();
+    },
+    onExit: (code, stderr) => {
+      clearTimeout(watchdog);
+      logLine(runId, 'exit ' + code + (stderr ? '\nstderr: ' + stderr : ''));
+      procs.delete('c:' + ag.id); ag.chat.running = false;
+      if (code && code !== 0) ag.chat.messages.push({ role: 'sys', text: (stderr || 'Claude Code وكف بخطأ (' + code + ')').trim().slice(-500), ts: now() });
+      if (ag.chat.messages.length > 300) ag.chat.messages = ag.chat.messages.slice(-300);
+      const q = ag.chat.queue || []; ag.chat.queue = [];
+      changed();
+      if (q.length) sendChat(ag, q.join('\n'), true);
+    }
+  });
+  procs.set('c:' + ag.id, child);
+}
+
+function checkLogin(text, isErr) {
+  if (/not logged in|\/login|invalid api key|authentication/i.test(text || '')) { state.needsLogin = true; }
+  else if (!isErr) state.needsLogin = false;
+}
+function openLogin() {
+  const exe = resolveClaude(state.settings.claudePath);
+  if (!exe) return false;
+  const cmdline = [exe.cmd, ...exe.pre].map((a) => '"' + a + '"').join(' ');
+  if (process.platform === 'win32') {
+    const { spawn } = require('child_process');
+    spawn('cmd.exe', ['/c', 'start "Claude Code" ' + cmdline], { windowsVerbatimArguments: true, detached: true, stdio: 'ignore' }).unref();
+  }
+  return true;
+}
+
+// ---------- سجل التشغيل ----------
+let logPath = null;
+function logFile() { if (!logPath) { const d = path.join(app.getPath('userData'), 'logs'); fs.mkdirSync(d, { recursive: true }); logPath = path.join(d, 'runs.log'); } return logPath; }
+function logRun(label, exe, cwd) {
+  const id = uid();
+  try {
+    const f = logFile();
+    try { if (fs.statSync(f).size > 2e6) fs.renameSync(f, f + '.old'); } catch {}
+    fs.appendFileSync(f, `\n=== ${new Date().toISOString()} [${id}] ${label}\nexe: ${exe.cmd} ${exe.pre.join(' ')}\ncwd: ${cwd}\n`);
+  } catch {}
+  return id;
+}
+function logLine(id, line) { try { fs.appendFileSync(logFile(), `[${id}] ${String(line).slice(0, 2000)}\n`); } catch {} }
+
+// ---------- الأوامر من الواجهة ----------
+const actions = {
+  getState: () => snapshot(),
+  checkUpdate: () => { if (UPD) UPD.check(); },
+  applyUpdate: () => { if (UPD) { for (const c of procs.values()) killTree(c); try { fs.writeFileSync(dataFile, JSON.stringify(state)); } catch {} UPD.restart(); } },
+  addTask: ({ title, agentId, project, run }) => {
+    const t = { id: uid(), title: title.slice(0, 120), prompt: title, agentId, project: project || '', status: 'new', createdAt: now(), log: [] };
+    state.tasks.push(t);
+    if (run && agentId !== 'me') enqueue(t); else changed();
+    return t.id;
+  },
+  updateTask: ({ id, patch }) => { const t = taskById(id); if (t) Object.assign(t, patch); changed(); },
+  runTask: ({ id }) => { const t = taskById(id); if (t && t.agentId !== 'me') enqueue(t); },
+  stopTask: ({ id }) => { const t = taskById(id); if (t) stopTask(t); },
+  resumeTask: ({ id, message }) => { const t = taskById(id); if (t) enqueue(t, message || null, false); },
+  allowTask: ({ id }) => { const t = taskById(id); if (t) enqueue(t, 'سمحتلك. كمّل الشغل.', true); },
+  finishTask: ({ id }) => { const t = taskById(id); if (!t) return; t.status = 'done'; t.doneAt = now(); changed(); afterTask(t); },
+  reopenTask: ({ id }) => { const t = taskById(id); if (t) { t.status = 'new'; changed(); } },
+  deleteTask: ({ id }) => { const t = taskById(id); if (t) { stopTask(t); state.tasks = state.tasks.filter((x) => x.id !== id); changed(); } },
+  saveAgent: ({ agent }) => {
+    const i = state.agents.findIndex((a) => a.id === agent.id);
+    if (i >= 0) state.agents[i] = { ...state.agents[i], ...agent, chat: state.agents[i].chat }; changed();
+  },
+  addAgent: () => {
+    const id = 'agent-' + uid();
+    state.agents.push({ id, name: 'agent جديد', role: '', model: 'sonnet', personality: '', color: 'gray', avatar: null, workspace: { type: 'local', folder: '', repo: '', branch: 'agent/' + id }, safe: true, chat: { sessionId: null, messages: [] } });
+    changed(); return id;
+  },
+  deleteAgent: ({ id }) => { state.agents = state.agents.filter((a) => a.id !== id); changed(); },
+  pickAvatar: async ({ id }) => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'صور', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }] });
+    if (r.canceled || !r.filePaths[0]) return;
+    let img = nativeImage.createFromPath(r.filePaths[0]);
+    if (img.isEmpty()) return;
+    const { width, height } = img.getSize(); const s = Math.min(width, height);
+    img = img.crop({ x: Math.floor((width - s) / 2), y: Math.floor((height - s) / 2), width: s, height: s }).resize({ width: 160, height: 160, quality: 'best' });
+    const ag = agentById(id); if (ag) { ag.avatar = img.toDataURL(); changed(); }
+  },
+  pickFolder: async ({ id }) => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return;
+    const ag = agentById(id); if (ag) { ag.workspace.folder = r.filePaths[0]; changed(); }
+  },
+  sendChat: ({ id, text }) => { const ag = agentById(id); if (ag && text.trim()) sendChat(ag, text.trim()); },
+  stopChat: ({ id }) => { const c = procs.get('c:' + id); if (c) killTree(c); },
+  newChat: ({ id }) => { const ag = agentById(id); if (ag) { ag.chat = { sessionId: null, messages: [] }; changed(); } },
+  saveChain: ({ chain }) => {
+    const old = state.chains.find((c) => c.id === chain.id);
+    const steps = (chain.steps || []).map((s) => {
+      const o = old && old.steps.find((x) => x.id === s.id);
+      return { id: s.id, title: s.title || '', prompt: s.prompt || '', agentId: s.agentId, mode: s.mode === 'with' ? 'with' : 'after', takesPrev: s.takesPrev !== false, stopOnError: s.stopOnError !== false, taskId: o ? o.taskId : null };
+    });
+    if (old) { if (old.status === 'running') return; old.name = chain.name; old.steps = steps; }
+    else state.chains.push({ id: chain.id, name: chain.name || 'سلسلة جديدة', steps, status: 'idle', current: 0, createdAt: now() });
+    changed();
+  },
+  deleteChain: ({ id }) => { state.chains = state.chains.filter((c) => c.id !== id); changed(); },
+  runChain: ({ id }) => {
+    const c = state.chains.find((x) => x.id === id); if (!c || !c.steps.length) return;
+    if (c.status === 'paused') {
+      c.status = 'running';
+      const g = groupsOf(c)[c.current] || [];
+      for (const s of g) { const t = taskById(s.taskId); if (t && t.status === 'error') enqueue(t); }
+      return changed();
+    }
+    for (const s of c.steps) s.taskId = null;
+    c.status = 'running'; c.current = 0; c.startedAt = now();
+    event(`بدت السلسلة "${c.name}"`); startGroup(c);
+  },
+  stopChain: ({ id }) => {
+    const c = state.chains.find((x) => x.id === id); if (!c) return;
+    c.status = 'idle';
+    for (const s of c.steps) { const t = s.taskId && taskById(s.taskId); if (t && (t.status === 'running' || t.status === 'queued')) stopTask(t); }
+    changed();
+  },
+  saveSettings: ({ settings }) => { state.settings = { ...state.settings, ...settings }; changed(); schedule(); },
+  testClaude: () => new Promise((res) => claudeVersion(resolveClaude(state.settings.claudePath), (err, out) => res(err ? { ok: false, text: err } : { ok: true, text: out }))),
+  pickClaude: async () => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'] });
+    if (!r.canceled && r.filePaths[0]) { state.settings.claudePath = r.filePaths[0]; changed(); }
+  },
+  openPath: ({ p }) => { if (p) shell.openPath(p); },
+  openLogin: () => openLogin(),
+  loginDone: () => { state.needsLogin = false; changed(); },
+  openLog: () => { const f = logFile(); if (!fs.existsSync(f)) fs.writeFileSync(f, ''); shell.openPath(f); },
+  openUrl: ({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); }
+};
+
+ipcMain.handle('act', async (_e, name, payload) => {
+  const fn = actions[name];
+  if (!fn) throw new Error('unknown action ' + name);
+  return fn(payload || {});
+});
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1400, height: 900, minWidth: 900, minHeight: 600,
+    backgroundColor: '#F4F4F1', title: 'المكتب', autoHideMenuBar: true, icon: path.join(__dirname, 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
+  });
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+}
+
+const single = app.requestSingleInstanceLock();
+if (!single) app.quit();
+else {
+  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.whenReady().then(() => {
+    if (process.platform === 'win32') app.setAppUserModelId('com.mustafa.almaktab');
+    load(); createWindow(); schedule();
+  });
+  app.on('before-quit', () => {
+    for (const c of procs.values()) killTree(c);
+    try { fs.writeFileSync(dataFile, JSON.stringify(state)); } catch {}
+  });
+  app.on('window-all-closed', () => app.quit());
+}
