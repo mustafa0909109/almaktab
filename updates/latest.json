@@ -1,6 +1,6 @@
 {
-  "version": "0.1.11",
+  "version": "0.1.12",
   "minShell": "0.1.3",
   "file": "almaktab-bundle.json",
-  "notes": "نسخ ولصق: قائمة الكلك اليمين (نسخ، لصق، قص، تحديد الكل)، والنص المحدد بالمحادثة ما يضيع وهو يكتب."
+  "notes": "الفحص يتعرف على نوع المفتاح (Anthropic، OpenRouter، Groq، OpenAI، Gemini…) ويوضح إذا ما يشتغل ويا Claude Code."
 }

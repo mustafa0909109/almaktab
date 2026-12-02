@@ -97,7 +97,7 @@ function dec(k) {
   try { return k.safe ? safeStorage.decryptString(Buffer.from(k.enc, 'base64')) : Buffer.from(k.enc, 'base64').toString('utf8'); } catch { return ''; }
 }
 function auth() { if (!state.auth) state.auth = { limitUntil: 0, keyId: null }; return state.auth; }
-function keysList() { return (state.settings.apiKeys || []).filter((k) => !k.disabled); }
+function keysList() { return (state.settings.apiKeys || []).filter((k) => !k.disabled && !(PROVIDERS.find((p) => p.id === k.provider && p.ok === false) && !k.baseUrl)); }
 function usableKey() {
   const ks = keysList().filter((k) => !k.exhaustedUntil || k.exhaustedUntil < now()).sort((a, b) => (a.lastTest && !a.lastTest.ok ? 1 : 0) - (b.lastTest && !b.lastTest.ok ? 1 : 0));
   const cur = ks.find((k) => k.id === auth().keyId);
@@ -140,9 +140,21 @@ function handleLimit(text, usedKey) {
   changed(); return true;
 }
 
+const PROVIDERS = [
+  { re: /^sk-ant-/, id: 'anthropic', name: 'Anthropic', ok: true },
+  { re: /^sk-or-/, id: 'openrouter', name: 'OpenRouter', ok: true, base: 'https://openrouter.ai/api' },
+  { re: /^vck_/, id: 'vercel', name: 'Vercel AI Gateway', ok: true, base: 'https://ai-gateway.vercel.sh' },
+  { re: /^gsk_/, id: 'groq', name: 'Groq', ok: false },
+  { re: /^AIza/, id: 'gemini', name: 'Google Gemini', ok: false },
+  { re: /^xai-/, id: 'xai', name: 'xAI (Grok)', ok: false },
+  { re: /^(sk-proj-|sk-svcacct-|sk-[A-Za-z0-9]{32,}$)/, id: 'openai', name: 'OpenAI', ok: false }
+];
+function detectProvider(key) { return PROVIDERS.find((p) => p.re.test(String(key || '').trim())) || { id: 'unknown', name: 'غير معروف', ok: null }; }
+
 async function checkKey(k, deep) {
   const { net } = require('electron');
   const key = dec(k);
+  { const pv = detectProvider(key); if (pv.base && !k.baseUrl) k.baseUrl = pv.base; }
   const base = (k.baseUrl || 'https://api.anthropic.com').replace(/\/+$/, '').replace(/\/v1$/, '');
   const headers = k.baseUrl ? { Authorization: 'Bearer ' + key, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' } : { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' };
   const lines = []; let ok = true;
@@ -157,6 +169,15 @@ async function checkKey(k, deep) {
     return 'خطأ ' + status + (msg ? ': ' + msg : '');
   };
   if (!key) { add(false, 'ما گدرت أفك تشفير المفتاح، احذفه وضيفه من جديد'); return { at: now(), ok: false, lines }; }
+  const prov = detectProvider(key);
+  k.provider = prov.id; k.providerName = prov.name;
+  if (prov.ok === false && !k.baseUrl) {
+    add(true, 'نوع المفتاح: ' + prov.name);
+    add(false, `هذا مفتاح ${prov.name} وممكن يكون صحيح، بس Claude Code ما يشتغل وياه مباشرة. يحتاج مفتاح Anthropic (يبدي بـ sk-ant-)، أو مزوّد متوافق ويا Claude مثل OpenRouter (يبدي بـ sk-or-).`);
+    return { at: now(), ok: false, lines };
+  }
+  if (prov.base && !k.baseUrl) { k.baseUrl = prov.base; }
+  if (prov.id !== 'unknown') add(true, 'نوع المفتاح: ' + prov.name);
   // 1) الاتصال + صحة المفتاح + الموديلات (بدون كلفة)
   let models = [];
   const t0 = now();
@@ -699,8 +720,13 @@ const actions = {
   addKey: ({ name, key, baseUrl, model }) => {
     key = String(key || '').trim(); if (!key) return { ok: false, text: 'اكتب المفتاح' };
     const e = enc(key);
-    state.settings.apiKeys = [...(state.settings.apiKeys || []), { id: uid(), name: (name || '').trim() || 'مفتاح ' + ((state.settings.apiKeys || []).length + 1), enc: e.enc, safe: e.safe, last4: key.slice(-4), baseUrl: (baseUrl || '').trim(), model: (model || '').trim() }];
-    changed(); return { ok: true, text: e.safe ? 'انحفظ المفتاح مشفّر على حاسبتك' : 'انحفظ المفتاح (التشفير مو متوفر بهاي الحاسبة)' };
+    const prov = detectProvider(key);
+    const nk = { id: uid(), name: (name || '').trim() || prov.name, enc: e.enc, safe: e.safe, last4: key.slice(-4), baseUrl: (baseUrl || '').trim() || prov.base || '', model: (model || '').trim(), provider: prov.id, providerName: prov.name };
+    if (prov.ok === false && !nk.baseUrl) nk.disabled = true;
+    state.settings.apiKeys = [...(state.settings.apiKeys || []), nk];
+    changed();
+    if (prov.ok === false && !nk.baseUrl) return { ok: false, text: `انحفظ، بس هذا مفتاح ${prov.name}، وClaude Code ما يشتغل وياه مباشرة، فوقّفته. تحتاج مفتاح Anthropic (sk-ant-) أو OpenRouter (sk-or-).` };
+    return { ok: true, text: (prov.id !== 'unknown' ? 'مفتاح ' + prov.name + '. ' : '') + (e.safe ? 'انحفظ مشفّر على حاسبتك' : 'انحفظ (التشفير مو متوفر بهاي الحاسبة)') };
   },
   removeKey: ({ id }) => { state.settings.apiKeys = (state.settings.apiKeys || []).filter((k) => k.id !== id); if (auth().keyId === id) auth().keyId = null; changed(); },
   toggleKey: ({ id }) => { const k = (state.settings.apiKeys || []).find((x) => x.id === id); if (k) { k.disabled = !k.disabled; k.exhaustedUntil = 0; } changed(); },
