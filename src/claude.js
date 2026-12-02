@@ -56,7 +56,7 @@ function killTree(child) {
 const DANGER = [
   'Bash(rm:*)', 'Bash(rmdir:*)', 'Bash(del:*)', 'Bash(rd:*)', 'Bash(Remove-Item:*)',
   'Bash(git reset --hard:*)', 'Bash(git clean:*)', 'Bash(npm publish:*)', 'Bash(eas submit:*)',
-  'Bash(vercel --prod:*)', 'Bash(git push --force:*)'
+  'Bash(vercel --prod:*)', 'Bash(git push --force:*)', 'Bash(git push -f:*)'
 ];
 
 /**

@@ -33,7 +33,7 @@
   };
 
   const agent = (id) => S.agents.find((a) => a.id === id);
-  const agentKey = (x) => JSON.stringify([x.name, x.role, x.model, x.personality, x.color, !!x.safe, !!x.mcp, x.workspace.type, x.workspace.repo, x.workspace.branch]);
+  const agentKey = (x) => JSON.stringify([x.name, x.role, x.model, x.personality, x.color, !!x.safe, !!x.mcp, x.allowPush, !!x.autoPR, x.workspace.type, x.workspace.repo, x.workspace.branch]);
   const initials = (name) => {
     const w = String(name || '؟').replace(/[a-z0-9]+/gi, '').trim().split(/\s+/).filter(Boolean).map((x) => x.replace(/^ال(?=..)/, ''));
     return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || '؟').slice(0, 2));
@@ -486,6 +486,10 @@
           <button class="btn sm" style="align-self:flex-start" data-act="addExtraDir" data-id="${esc(a.id)}">+ أضف فولدر</button>
           <span class="help">يقرا ويشتغل بيها جنب فولدره، مثلاً فولدر ملازم أو صور.</span></div>
         <label class="check" for="adSafe">يطلب موافقتي قبل الحذف أو النشر<input id="adSafe" type="checkbox" data-adf="safe" ${d.safe ? 'checked' : ''}></label>
+        <div class="fld">صلاحيات Git
+          <label class="check" for="adPush">يسوي pull وpush للمستودع<input id="adPush" type="checkbox" data-adf="allowPush" ${(d.allowPush != null ? d.allowPush : d.workspace.type === 'cloud') ? 'checked' : ''}></label>
+          <label class="check" for="adPR">يفتح Pull Request من يخلص<input id="adPR" type="checkbox" data-adf="autoPR" ${d.autoPR ? 'checked' : ''}></label>
+          <span class="help">الـ Pull Request يحتاج GitHub CLI (gh) منصّب ومسجّل دخول على حاسبتك. الرفع على الفرع الأساسي والـ force push ممنوعة إلا إذا طلبتها بالاسم.</span></div>
         <label class="check" for="adMcp">يستخدم أدوات MCP المنصّبة عندك<input id="adMcp" type="checkbox" data-adf="mcp" ${d.mcp ? 'checked' : ''}></label>
         <div class="help" style="margin-top:-12px">إذا مطفي يبدي أسرع. شغّله بس إذا يحتاج أدوات مثل Supabase أو Figma.</div>
         <div class="row"><button class="btn pri" data-act="saveAgent" ${dirty ? '' : 'disabled'}>حفظ</button><button class="btn danger" data-act="deleteAgent" data-id="${esc(a.id)}">حذف الـ agent</button></div>

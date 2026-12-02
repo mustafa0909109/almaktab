@@ -264,6 +264,14 @@ async function prepareWorkspaceRaw(ag) {
   return { cwd: folder };
 }
 
+function canPush(ag, wsAg) { return ag.allowPush != null ? !!ag.allowPush : wsAg.workspace.type === 'cloud'; }
+function gitNotes(ag, wsInfo) {
+  const out = [];
+  const push = canPush(ag, ag) || !!wsInfo.branch;
+  if (push && !wsInfo.branch) out.push('مسموحلك تسوي git pull وgit push بهذا الفولدر إذا كان مستودع Git. لا تسوي force push أبد، ولا ترفع على الفرع الأساسي (main/master) إلا إذا طلبت منك بالاسم.');
+  if (ag.autoPR && (wsInfo.branch || push)) out.push('من تخلص وترفع الفرع، افتح Pull Request على الفرع الأساسي بأمر gh pr create (عنوان واضح ووصف قصير بالعربي لشنو تغيّر). إذا gh مو موجود أو مو مسجّل دخول، كلّي بدل ما تتجاهل. وحط رابط الـ PR بملخصك.');
+  return out.join('\n');
+}
 function instructions(ag, wsInfo) {
   const owner = state.settings.ownerName || 'صاحب المكتب';
   return [
@@ -272,6 +280,7 @@ function instructions(ag, wsInfo) {
     ag.personality ? `طابعك وأسلوبك: ${ag.personality}` : '',
     `تشتغل لـ ${owner} داخل الفولدر: ${wsInfo.cwd}`,
     wsInfo.branch ? `هذا مستودع Git. اشتغل على الفرع ${wsInfo.branch} فقط، ومن تخلص سوّي commit وpush لنفس الفرع (git push origin ${wsInfo.branch}). لا تلمس الفرع الأساسي.` : '',
+    gitNotes(ag, wsInfo),
     'قسّم شغلك لخطوات بأداة TodoWrite وحدّثها أول بأول حتى يبين تقدمك بغرفة العمليات.',
     `إذا احتجت قرار أو موافقة، اكتب سؤالك بوضوح وخلّي آخر سطر بردك بالضبط: ${WAIT_MARK}`,
     'ردودك بالعربي ومختصرة. بنهاية الشغل اكتب ملخص قصير لشنو سويت ووين الملفات.',
@@ -316,7 +325,7 @@ async function start(t, message, bypassOnce) {
   const runId = logRun('task ' + t.title + (A.key ? ' [key: ' + A.key.name + ']' : ''), exe, wsInfo.cwd);
   const child = runClaude({
     exe, cwd: wsInfo.cwd, prompt, model: modelFor(ag, A.key), resume: t.sessionId, safe: ag.safe, env: A.env,
-    allowPush: wsAgent.workspace.type === 'cloud', bypassOnce, mcpConfig: ag.mcp ? null : emptyMcp(), addDirs: addDirsFor(ag), onLine: (l) => logLine(runId, l),
+    allowPush: canPush(ag, wsAgent), bypassOnce, mcpConfig: ag.mcp ? null : emptyMcp(), addDirs: addDirsFor(ag), onLine: (l) => logLine(runId, l),
     onEvent: (ev) => { if (ev.type === 'result') gotResult = true; onTaskEvent(t, ev); },
     onExit: (code, stderr) => {
       logLine(runId, 'exit ' + code + (stderr ? '\nstderr: ' + stderr : ''));
@@ -583,7 +592,7 @@ async function spawnChat(ag) {
   const cp = { gotEvent: false, lastText: '', startedAt: now(), wsInfo, persistent, runId, pending: [], usedKey: A.key ? A.key.id : null };
   const child = runClaude({
     exe, cwd: wsInfo.cwd, prompt: null, model: modelFor(ag, A.key), resume: ag.chat.sessionId, safe: ag.safe, env: A.env,
-    allowPush: ag.workspace.type === 'cloud', persistent, mcpConfig: ag.mcp ? null : emptyMcp(), addDirs: addDirsFor(ag),
+    allowPush: canPush(ag, ag), persistent, mcpConfig: ag.mcp ? null : emptyMcp(), addDirs: addDirsFor(ag),
     onLine: (l) => logLine(runId, l),
     onEvent: (ev) => onChatEvent(ag, ev, cp),
     onExit: (code, stderr) => {
@@ -695,7 +704,7 @@ const actions = {
   deleteTask: ({ id }) => { const t = taskById(id); if (t) { stopTask(t); state.tasks = state.tasks.filter((x) => x.id !== id); changed(); } },
   saveAgent: ({ agent }) => {
     const i = state.agents.findIndex((a) => a.id === agent.id);
-    if (i >= 0) { state.agents[i] = { ...state.agents[i], ...agent, chat: state.agents[i].chat }; if (agent.model || agent.personality || agent.workspace || agent.safe !== undefined || agent.mcp !== undefined) killChat(agent.id); } changed();
+    if (i >= 0) { state.agents[i] = { ...state.agents[i], ...agent, chat: state.agents[i].chat }; killChat(agent.id); } changed();
   },
   addAgent: () => {
     const id = 'agent-' + uid();
