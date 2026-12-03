@@ -3,7 +3,7 @@
   'use strict';
   const api = window.office;
   let S = null; // الحالة من main
-  const ui = { attach: {}, qws: { type: 'default' }, opsMode: (function () { try { return localStorage.getItem('opsMode') || 'scene'; } catch { return 'scene'; } })(), pendingChain: null, chainVer: 0, view: 'ops', filter: 'all', drafts: {}, modal: null, chainId: null, stepId: null, settingsMsg: null, agentDraft: null };
+  const ui = { diffs: {}, sched: { kind: 'now' }, search: '', attach: {}, qws: { type: 'default' }, opsMode: (function () { try { return localStorage.getItem('opsMode') || 'scene'; } catch { return 'scene'; } })(), pendingChain: null, chainVer: 0, view: 'ops', filter: 'all', drafts: {}, modal: null, chainId: null, stepId: null, settingsMsg: null, agentDraft: null };
 
   const $app = document.getElementById('app');
   const $modal = document.getElementById('modal-root');
@@ -22,6 +22,10 @@
   const COLORS = ['blue', 'amber', 'green', 'purple', 'teal', 'gray'];
 
   const icon = {
+    search: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>',
+    book: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>',
+    mic: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+    clock: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
     folder: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
     file: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>',
     cloud: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M17.5 19a4.5 4.5 0 0 0 .5-9 6 6 0 0 0-11.6 1.5A4 4 0 0 0 7 19z"/></svg>',
@@ -170,6 +174,11 @@
   };
 
   // ---------- الرسم ----------
+  function renderModalOnly() {
+    const ae = document.activeElement; const id = ae && ae.id; const v = ae && ae.value; const ss = ae && ae.selectionStart;
+    $modal.innerHTML = ui.modal ? modal() : '';
+    if (id) { const el = document.getElementById(id); if (el) { if (v != null && 'value' in el) el.value = v; el.focus(); try { el.setSelectionRange(ss, ss); } catch {} } }
+  }
   function render() {
     if (!S) return;
     // لا تعيد الرسم وقائمة منسدلة مفتوحة، حتى ما تتسكر بوجهك
@@ -194,6 +203,7 @@
     if (sceneMode && mainEl.dataset.mode === 'scene') {
       document.getElementById('ops-top').innerHTML = opsTop();
       document.getElementById('ops-events').innerHTML = opsEvents();
+      const osm = document.getElementById('ops-sum'); if (osm) osm.innerHTML = opsSummary();
     } else {
       mainEl.innerHTML = view();
       mainEl.dataset.mode = sceneMode ? 'scene' : '';
@@ -223,9 +233,11 @@
     }).join('');
     return `<nav id="nav" class="nav" aria-label="القائمة">
       <div class="brand"><div class="logo">م</div><b>المكتب</b></div>
+      <button class="item search-btn" data-act="openSearch">${icon.search}بحث<span class="kbd">Ctrl K</span></button>
       ${item('ops', 'غرفة العمليات' + (waitingCount ? ` <span class="pill st-wait" style="margin-inline-start:auto;padding:0 8px">${ar(waitingCount)}</span>` : ''), icon.ops)}
       ${item('tasks', 'التاسكات', icon.tasks)}
       ${item('chains', 'سلاسل الشغل', icon.chain)}
+      ${item('knowledge', 'المعرفة المشتركة', icon.book)}
       <div class="sec">الفريق</div>
       ${agents}
       <button class="item" data-act="addAgent" style="color:var(--muted)">+ agent جديد</button>
@@ -255,6 +267,7 @@
     if (ui.view === 'tasks') return viewTasks();
     if (ui.view === 'chains') return viewChains();
     if (ui.view === 'settings') return viewSettings();
+    if (ui.view === 'knowledge') return viewKnowledge();
     if (ui.view.startsWith('agent:')) return viewAgent(ui.view.slice(6));
     return viewOps();
   }
@@ -285,12 +298,18 @@
       </div>
     </header>`;
   }
+  function opsSummary() {
+    const sm = (S.summaries || [])[0];
+    const today = new Date(); const key = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') + '-' + String(today.getDate()).padStart(2, '0');
+    if (!sm || sm.day !== key) return '';
+    return `<div class="card" style="padding:16px 20px;display:flex;flex-direction:column;gap:10px"><div class="row" style="justify-content:space-between"><h2 style="margin:0;font-size:16px;font-weight:800">ملخص اليوم</h2><button class="btn sm" data-act="openSummaries">كل الملخصات</button></div>${summaryHtml(sm)}</div>`;
+  }
   function opsEvents() {
     return `<h2>آخر الأحداث</h2>${S.events.slice(0, 12).map((e) => `<div class="ev"><time>${esc(time(e.ts))}</time><span>${esc(e.text)}</span></div>`).join('') || '<div class="empty">بعد ماكو أحداث</div>'}`;
   }
   function viewOps() {
     const middle = ui.opsMode === 'cards' ? `<section class="grid2">${S.agents.map(agentCard).join('')}</section>` : `<section class="card scene-card"><div id="scene-slot"></div></section>`;
-    return `<div id="ops-top" style="display:flex;flex-direction:column;gap:16px">${opsTop()}</div>${middle}<section class="card events" id="ops-events">${opsEvents()}</section>`;
+    return `<div id="ops-top" style="display:flex;flex-direction:column;gap:16px">${opsTop()}</div>${middle}<section id="ops-sum">${opsSummary()}</section><section class="card events" id="ops-events">${opsEvents()}</section>`;
   }
 
   function stepsHtml(t, max) {
@@ -373,11 +392,22 @@
       <button class="btn" type="submit" data-run="0">أضف</button>
       <button class="btn pri" type="submit" data-run="1">أضف وشغّل</button>
     </form>
+    ${schedulesHtml()}
     <div class="chips">${chips}</div>
     <section class="board">${cols.map(([name, f]) => {
       const items = list.filter(f).sort((a, b) => (b.doneAt || b.startedAt || b.createdAt) - (a.doneAt || a.startedAt || a.createdAt));
       return `<div class="col"><div class="ch"><span>${name}</span><span class="muted">${ar(items.length)}</span></div>${items.slice(0, 60).map(taskCard).join('')}</div>`;
     }).join('')}</section>`;
+  }
+
+  function schedulesHtml() {
+    const list = S.schedules || [];
+    if (!list.length) return '';
+    const days = ['أحد', 'اثنين', 'ثلاثاء', 'أربعاء', 'خميس', 'جمعة', 'سبت'];
+    const when = (sc) => sc.kind === 'once' ? 'مرة وحدة: ' + new Date(sc.at).toLocaleString('ar-IQ', { weekday: 'short', day: 'numeric', month: 'numeric', hour: 'numeric', minute: '2-digit' }) : sc.kind === 'daily' ? 'كل يوم ' + sc.time : 'كل ' + sc.days.map((d) => days[d]).join('، ') + ' ' + sc.time;
+    return `<section class="card" style="padding:14px 18px;display:flex;flex-direction:column;gap:8px"><div class="row" style="justify-content:space-between"><b>التاسكات المجدولة</b><span class="muted" style="font-size:13px">${ar(list.filter((x) => x.enabled).length)} شغّالة</span></div>
+      ${list.map((sc) => `<div class="row sched ${sc.enabled ? '' : 'off'}">${icon.clock}<span style="flex:1;min-width:200px">${esc(sc.title.split('\n')[0])}</span><span class="muted" style="font-size:12px">${esc(whoName(sc.agentId))} · ${esc(when(sc))}${sc.enabled && sc.nextAt ? ' · الجاي: ' + esc(new Date(sc.nextAt).toLocaleString('ar-IQ', { weekday: 'short', hour: 'numeric', minute: '2-digit' })) : ''}</span>
+        <button class="btn sm" data-act="runScheduleNow" data-id="${sc.id}">شغّله هسه</button><button class="btn sm" data-act="toggleSchedule" data-id="${sc.id}">${sc.enabled ? 'وقّف' : 'فعّل'}</button><button class="btn sm danger" data-act="deleteSchedule" data-id="${sc.id}">حذف</button></div>`).join('')}</section>`;
   }
 
   function taskCard(t) {
@@ -423,6 +453,7 @@
           ${!me ? `<label class="fld" for="editAgent">لمن<select id="editAgent" data-task-agent="${t.id}">${S.agents.map((x) => `<option value="${esc(x.id)}" ${x.id === t.agentId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}`
           : `<div class="note" style="max-height:none">${esc(t.prompt)}</div>`}
         ${t.files && t.files.length ? msgFiles(t.files) : ''}
+        ${!me && t.cwd ? `<div class="fld"><div class="row" style="justify-content:space-between"><b style="font-size:14px">التغييرات بالملفات</b><div class="row">${ui.diffs[t.id] && !ui.diffs[t.id].loading ? `<button class="btn sm" data-act="loadDiff" data-id="${t.id}">حدّث</button>${ui.diffs[t.id].git && ui.diffs[t.id].files.length ? `<button class="btn sm danger" data-act="revertAll" data-id="${t.id}">رجّع كل التغييرات</button>` : ''}` : `<button class="btn sm" data-act="loadDiff" data-id="${t.id}">اعرض التغييرات${t.touched && t.touched.length ? ' (' + ar(t.touched.length) + ' ملف)' : ''}</button>`}</div></div>${diffHtml(t)}</div>` : ''}
         ${t.workspace ? `<div class="help">مكان الشغل لهاي التاسك: ${esc(t.workspace.type === 'cloud' ? t.workspace.repo + ' · ' + t.workspace.branch : t.workspace.folder)}</div>` : ''}
         ${stepsHtml(t, 20)}
         ${t.error ? `<div class="errbox">${esc(t.error)}</div>` : ''}
@@ -430,6 +461,21 @@
         ${(t.log || []).length ? `<div class="log" data-keep-scroll="log" data-stick="1">${t.log.map((l) => `<div class="l ${esc(l.kind)}">${l.kind === 'me' ? 'انت: ' : ''}${esc(l.text)}</div>`).join('')}</div>` : ''}
         ${canReply ? `<form class="row" data-form="taskReply" data-id="${t.id}" style="flex-wrap:nowrap"><label class="sr" for="reply-${t.id}">ردك</label><input id="reply-${t.id}" class="inp" style="flex:1" data-draft="reply-${t.id}" value="${esc(draft('reply-' + t.id, ''))}" placeholder="رد عليه أو أعطه تعديل…" autocomplete="off"><button class="btn dark" type="submit">إرسال</button></form>` : ''}
         <div class="row">${btns.join('')}</div>
+      </div></div>`;
+    }
+    if (ui.modal.type === 'search') {
+      const q = ui.search || '';
+      const res = searchResults(q);
+      return `<div class="modal-bg"><div class="modal search-modal" role="dialog" aria-modal="true" aria-label="بحث" data-stop="1">
+        <div class="row" style="flex-wrap:nowrap">${icon.search}<label class="sr" for="searchQ">بحث</label><input id="searchQ" class="inp" style="flex:1;border:0;font-size:17px" data-search="1" value="${esc(q)}" placeholder="دوّر بالتاسكات والمحادثات والسلاسل…" autocomplete="off"><button class="btn sm" data-act="closeModal" aria-label="سكّر">Esc</button></div>
+        <div class="sr-list">${q.trim().length < 2 ? '<div class="help">اكتب حرفين أو أكثر.</div>' : res.length ? res.map((r) => `<button class="sr-item" data-sr-kind="${r.kind}" data-sr-id="${esc(r.id)}"><div class="row"><b>${hl(r.title, q)}</b><span class="muted" style="font-size:12px">${esc(r.sub)}${r.ts ? ' · ' + esc(new Date(r.ts).toLocaleDateString('ar-IQ')) : ''}</span></div>${r.snip ? `<div class="sr-snip">${hl(r.snip, q)}</div>` : ''}</button>`).join('') : '<div class="help">ما لگيت شي.</div>'}</div>
+      </div></div>`;
+    }
+    if (ui.modal.type === 'summaries') {
+      const list = S.summaries || [];
+      return `<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" aria-label="الملخصات" data-stop="1">
+        <div class="row" style="justify-content:space-between"><h2>الملخصات اليومية</h2><div class="row"><button class="btn sm" data-act="summaryNow">ملخص هسه</button><button class="btn sm" data-act="closeModal" aria-label="سكّر">✕</button></div></div>
+        ${list.map((sm) => `<details class="card" style="padding:12px 16px" ${sm === list[0] ? 'open' : ''}><summary style="cursor:pointer;font-weight:800">${esc(new Date(sm.day + 'T12:00:00').toLocaleDateString('ar-IQ', { weekday: 'long', day: 'numeric', month: 'long' }))}</summary><div style="display:flex;flex-direction:column;gap:10px;margin-top:10px">${summaryHtml(sm)}</div></details>`).join('') || '<div class="help">بعد ماكو ملخصات. يطلع أول ملخص بالوقت اللي حددته بالإعدادات، أو اضغط "ملخص هسه".</div>'}
       </div></div>`;
     }
     if (ui.modal.type === 'quick') {
@@ -445,8 +491,12 @@
           ${ui.qws.type === 'local' ? `<div class="row" style="flex-wrap:nowrap"><span class="inp mono" style="flex:1;display:flex;align-items:center;overflow:hidden;white-space:nowrap;font-size:12px">${esc(ui.qws.folder || 'ما اخترت فولدر بعد')}</span><button type="button" class="btn" data-act="qPickDir">اختار</button></div>` : ''}
           ${ui.qws.type === 'cloud' ? `<div class="row"><input id="qRepo" class="inp mono" style="flex:2" data-draft="qRepo" value="${esc(draft('qRepo', ''))}" placeholder="github.com/user/repo"><input id="qBranch" class="inp mono" style="flex:1" data-draft="qBranch" value="${esc(draft('qBranch', ''))}" placeholder="الفرع (اختياري)"></div>` : ''}
           ${ui.qws.type === 'default' ? `<span class="help">${esc(wsLabel(agent(sel)))}</span>` : ''}</div>` : ''}
+        <div class="fld">متى؟<div class="seg" style="grid-template-columns:repeat(4,minmax(0,1fr))">${[['now', 'هسه'], ['once', 'بوقت معيّن'], ['daily', 'كل يوم'], ['weekly', 'كل أسبوع']].map(([v, l]) => `<button type="button" class="${ui.sched.kind === v ? 'on' : ''}" data-sched="${v}">${l}</button>`).join('')}</div>
+          ${ui.sched.kind === 'once' ? `<input id="qAt" type="datetime-local" class="inp" data-draft="qAt" value="${esc(draft('qAt', ''))}">` : ''}
+          ${ui.sched.kind === 'daily' || ui.sched.kind === 'weekly' ? `<div class="row"><label class="sr" for="qTime">الساعة</label><input id="qTime" type="time" class="inp" data-draft="qTime" value="${esc(draft('qTime', '09:00'))}" style="width:140px">${ui.sched.kind === 'weekly' ? `<div class="chips">${['أحد', 'اثنين', 'ثلاثاء', 'أربعاء', 'خميس', 'جمعة', 'سبت'].map((d, i) => `<button type="button" class="chip ${(ui.sched.days || []).includes(i) ? 'on' : ''}" data-day="${i}">${d}</button>`).join('')}</div>` : ''}</div>` : ''}
+        </div>
         <div class="fld">ملفات وصور<div class="row">${fileChips(ui.attach.quick, 'quick')}<button type="button" class="btn sm" data-act="qAttach">+ ارفق</button></div><span class="help">أو اسحب الملفات وذبها هنا.</span></div>
-        <div class="row"><button class="btn pri" type="submit" data-run="1">أضف وشغّل</button><button class="btn" type="submit" data-run="0">أضف بس</button></div>
+        <div class="row">${ui.sched.kind === 'now' ? '<button class="btn pri" type="submit" data-run="1">أضف وشغّل</button><button class="btn" type="submit" data-run="0">أضف بس</button>' : '<button class="btn pri" type="submit" data-run="sched">جدوِلها</button>'}</div>
       </form></div>`;
     }
     return '';
@@ -506,6 +556,7 @@
           <label class="sr" for="chat-${esc(a.id)}">رسالة</label>
           <textarea id="chat-${esc(a.id)}" rows="1" data-draft="chat-${esc(a.id)}" placeholder="اكتب رسالة لـ ${esc(a.name)}…  (Enter للإرسال، Shift+Enter لسطر جديد)">${esc(draft('chat-' + a.id, ''))}</textarea>
           <button type="button" class="icon-btn" data-act="attach" data-id="${esc(a.id)}" aria-label="ارفق ملفات أو صور"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button>
+          <button type="button" class="icon-btn mic ${ui.rec && ui.rec.key === 'chat-' + a.id ? 'rec' : ''} ${ui.transcribing === 'chat-' + a.id ? 'busy' : ''}" data-act="mic" data-key="chat-${esc(a.id)}" aria-label="${ui.rec ? 'وقّف التسجيل' : 'إملاء صوتي'}">${icon.mic}</button>
           ${a.chat.running ? `<button type="button" class="icon-btn" data-act="stopChat" data-id="${esc(a.id)}" aria-label="إيقاف"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button>` : ''}
           <button class="icon-btn send" type="submit" aria-label="إرسال"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></button>
         </div></form>
@@ -626,6 +677,56 @@
     </div>${side}</div>`;
   }
 
+  // ---------- المعرفة ----------
+  function viewKnowledge() {
+    const val = draft('knowledge', S.knowledge || '');
+    const dirty = val !== (S.knowledge || '');
+    return `<header class="head"><div><h1>المعرفة المشتركة</h1><div class="sub">كل agent يقرا هذا الملف ويا كل شغل جديد، حتى ما تعيد الشرح. اكتب عنك وعن مشاريعك وأسلوبك.</div></div>
+      <div class="row"><button class="btn pri" data-act="saveKnowledge" ${dirty ? '' : 'disabled'}>حفظ</button></div></header>
+      <section class="card" style="padding:0;overflow:hidden"><label class="sr" for="kb">المعرفة</label>
+        <textarea id="kb" class="kb" data-draft="knowledge" spellcheck="false">${esc(val)}</textarea></section>
+      <div class="help">${ar(String(val).length)} حرف${String(val).length > 12000 ? ' · أطول من 12000 حرف، الزايد ما ينقرا' : ''}. التعديل يوصل لكل محادثة أو تاسك جديد، والمحادثات المفتوحة توصلها مع رسالتك الجاية.</div>`;
+  }
+
+  // ---------- الملخص اليومي ----------
+  function summaryHtml(sm) {
+    const done = sm.agents.reduce((n, a) => n + a.done.length, 0) + sm.meDone.length;
+    const wait = sm.agents.reduce((n, a) => n + a.waiting.length, 0);
+    const errs = sm.agents.reduce((n, a) => n + a.errors.length, 0);
+    const list = (arr) => arr.length ? `<ul class="sm-list">${arr.slice(0, 8).map((x) => `<li>${esc(x)}</li>`).join('')}${arr.length > 8 ? `<li class="muted">+ ${ar(arr.length - 8)}</li>` : ''}</ul>` : '';
+    return `<div class="sm-head"><span class="pill st-done">${ar(done)} خلصت</span>${wait ? `<span class="pill st-wait">${ar(wait)} تنتظرك</span>` : ''}${errs ? `<span class="pill st-err">${ar(errs)} بيها خطأ</span>` : ''}<span class="muted" style="font-size:13px">${fmtNum(sm.tokens || 0)} tokens · ${ar(sm.runs || 0)} تشغيل</span></div>
+      ${sm.agents.filter((a) => a.done.length || a.waiting.length || a.errors.length || a.chats).map((a) => `<div class="sm-agent"><div class="row">${avatar(agent(a.id) || null)}<b>${esc(a.name)}</b>${a.chats ? `<span class="muted" style="font-size:12px">${ar(a.chats)} رسالة</span>` : ''}</div>
+        ${a.done.length ? `<div class="sm-k">خلص</div>${list(a.done)}` : ''}${a.waiting.length ? `<div class="sm-k" style="color:var(--amber)">ينتظرك</div>${list(a.waiting)}` : ''}${a.errors.length ? `<div class="sm-k" style="color:var(--red)">وكف بخطأ</div>${list(a.errors)}` : ''}</div>`).join('') || '<div class="help">ما صار شغل للـ agents هاليوم.</div>'}
+      ${sm.meDone.length || sm.meOpen.length ? `<div class="sm-agent"><b>تاسكاتك</b>${sm.meDone.length ? `<div class="sm-k">خلصت</div>${list(sm.meDone)}` : ''}${sm.meOpen.length ? `<div class="sm-k">باقية</div>${list(sm.meOpen)}` : ''}</div>` : ''}`;
+  }
+
+  // ---------- البحث ----------
+  function searchResults(q) {
+    q = q.trim().toLowerCase(); if (q.length < 2) return [];
+    const out = []; const hit = (t) => t && String(t).toLowerCase().includes(q);
+    const snip = (t) => { t = String(t); const i = t.toLowerCase().indexOf(q); return (i > 40 ? '…' : '') + t.slice(Math.max(0, i - 40), i + 80); };
+    for (const t of S.tasks) {
+      const f = [t.title, t.prompt, t.result, t.error, ...(t.log || []).map((l) => l.text)].find(hit);
+      if (f) out.push({ kind: 'task', id: t.id, title: t.title, sub: whoName(t.agentId), snip: snip(f), ts: t.doneAt || t.createdAt });
+    }
+    for (const a of S.agents) a.chat.messages.forEach((m) => { if ((m.role === 'me' || m.role === 'agent') && hit(m.text)) out.push({ kind: 'chat', id: a.id, title: a.name, sub: m.role === 'me' ? 'رسالتك' : 'رده', snip: snip(m.text), ts: m.ts }); });
+    for (const c of S.chains) if (hit(c.name) || c.steps.some((x) => hit(x.prompt) || hit(x.title))) out.push({ kind: 'chain', id: c.id, title: c.name, sub: 'سلسلة', snip: '', ts: c.createdAt });
+    if (hit(S.knowledge)) out.push({ kind: 'knowledge', id: 'kb', title: 'المعرفة المشتركة', sub: '', snip: snip(S.knowledge), ts: 0 });
+    return out.sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 40);
+  }
+  function hl(text, q) { const e = esc(text); if (!q.trim()) return e; const qe = esc(q.trim()).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); return e.replace(new RegExp(qe, 'gi'), (m) => `<mark>${m}</mark>`); }
+
+  // ---------- التغييرات ----------
+  function diffHtml(t) {
+    const d = ui.diffs[t.id];
+    if (!d) return '';
+    if (d.loading) return '<div class="help">دا أجيب التغييرات…</div>';
+    if (!d.files.length) return `<div class="help">${esc(d.note || 'ماكو تغييرات بالملفات.')}</div>`;
+    return `<div class="diff">${d.note ? `<div class="help">${esc(d.note)}</div>` : ''}${d.commits && d.commits.length ? `<div class="help">سوّى ${ar(d.commits.length)} commit: ${esc(d.commits.slice(0, 3).join(' · '))}</div>` : ''}
+      ${d.files.map((f, i) => `<details class="df" ${d.files.length <= 3 ? 'open' : ''}><summary><span class="mono">${esc(f.path)}</span>${f.status === 'new' ? '<span class="pill st-done" style="font-size:11px;padding:1px 8px">جديد</span>' : ''}<span class="df-n"><b class="add">+${f.add}</b> <b class="del">−${f.del}</b></span>${d.git ? `<button class="btn sm" data-act="revertFile" data-id="${t.id}" data-i="${i}">رجّع هذا الملف</button>` : ''}</summary>
+        ${f.lines.length ? `<pre class="dl">${f.lines.map((l) => `<span class="${l.startsWith('+') ? 'a' : l.startsWith('-') ? 'd' : l.startsWith('@@') ? 'h' : ''}">${esc(l)}</span>`).join('\n')}</pre>` : ''}</details>`).join('')}</div>`;
+  }
+
   // ---------- الإعدادات ----------
   function viewSettings() {
     const st = S.settings;
@@ -640,6 +741,14 @@
         <span class="help">خليه فارغ حتى يلگاه التطبيق بنفسه. التطبيق يستخدم Claude Code اللي على حاسبتك ونفس اشتراكك.</span></div>
       <div class="row"><button class="btn dark" data-act="testClaude">افحص الاتصال</button><button class="btn" data-act="openLog">افتح سجل التشغيل</button><button class="btn" data-act="makeShortcut">اختصار على سطح المكتب</button>${S.exeFound ? '<span class="pill st-done">لگيته</span>' : '<span class="pill st-err">ما لگيته</span>'}</div>
       ${loginBanner()}
+      <div style="border-top:1px solid var(--line2);padding-top:16px;display:flex;flex-direction:column;gap:12px">
+        <div style="font-size:16px;font-weight:800">الشكل والتشغيل</div>
+        <div class="fld">المظهر<div class="seg" style="grid-template-columns:repeat(3,minmax(0,1fr))">${[['system', 'حسب الوندوز'], ['light', 'فاتح'], ['dark', 'ليلي']].map(([v, l]) => `<button type="button" class="${(st.theme || 'system') === v ? 'on' : ''}" data-theme-set="${v}">${l}</button>`).join('')}</div></div>
+        <label class="check" for="sTray">من أسكّر النافذة يبقى شغّال بالخلفية (أيقونة جنب الساعة)<input id="sTray" type="checkbox" data-setb="keepInTray" ${st.keepInTray !== false ? 'checked' : ''}></label>
+        <label class="check" for="sHot">اختصار Ctrl+Shift+Space يفتح تاسك سريع من أي مكان<input id="sHot" type="checkbox" data-setb="hotkeyOn" ${st.hotkeyOn !== false ? 'checked' : ''}></label>
+        ${st.hotkeyOn !== false && !S.hotkeyActive ? '<div class="help" style="color:var(--amber)">الاختصار ماخذه برنامج ثاني، فما اشتغل.</div>' : ''}
+        <div class="row"><label class="check" for="sSum" style="flex:1">ملخص يومي<input id="sSum" type="checkbox" data-setb="summaryOn" ${st.summaryOn !== false ? 'checked' : ''}></label><label class="sr" for="sSumT">وقت الملخص</label><input id="sSumT" type="time" class="inp" data-set="summaryTime" value="${esc(st.summaryTime || '21:00')}" style="width:130px"></div>
+      </div>
       ${keysSection()}
       <div class="row" style="border-top:1px solid var(--line2);padding-top:16px"><span>الإصدار <span class="mono">${esc(S.app ? S.app.version : '')}</span></span><span class="muted" style="font-size:13px">${esc(updText())}</span><button class="btn sm" data-act="checkUpdate">افحص التحديثات</button></div>
       ${msg ? `<div class="${msg.ok ? 'okbox' : 'errbox'}">${esc(msg.text)}</div>` : ''}
@@ -666,6 +775,8 @@
   // ---------- الأحداث ----------
   document.addEventListener('input', (e) => {
     const el = e.target;
+    if (el.dataset.search) { ui.search = el.value; renderModalOnly(); return; }
+    if (el.dataset.draft === 'knowledge') { ui.drafts.knowledge = el.value; const b = document.querySelector('[data-act="saveKnowledge"]'); if (b) b.disabled = el.value === (S.knowledge || ''); return; }
     if (el.closest && el.closest('.composer') && el.tagName === 'TEXTAREA') { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 180) + 'px'; }
     if (el.dataset.draft) ui.drafts[el.dataset.draft] = el.value;
     if (el.dataset.adf && ui.agentDraft) { ui.agentDraft[el.dataset.adf] = el.type === 'checkbox' ? el.checked : el.value; refreshSave(); }
@@ -678,6 +789,7 @@
   document.addEventListener('focusout', (e) => { if (e.target.tagName === 'SELECT' && ui.pendingRender) setTimeout(() => { if (!document.activeElement || document.activeElement.tagName !== 'SELECT') render(); }, 0); });
   document.addEventListener('change', (e) => {
     const el = e.target;
+    if (el.dataset.setb) { act('saveSettings', { settings: { [el.dataset.setb]: el.checked } }).then(() => act('applyPrefs')); return; }
     if (el.dataset.set) act('saveSettings', { settings: { [el.dataset.set]: el.value } });
     if (el.dataset.taskAgent) act('updateTask', { id: el.dataset.taskAgent, patch: { agentId: el.value } });
     if (el.dataset.adf && el.type === 'checkbox') render();
@@ -719,6 +831,8 @@
   }
 
   document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K' || e.code === 'KeyK')) { e.preventDefault(); openSearch(); return; }
+    if (e.key === 'Enter' && e.target.dataset && e.target.dataset.search) { const first = document.querySelector('.sr-item'); if (first) first.click(); return; }
     if (e.key === 'Escape' && ui.modal) { ui.modal = null; render(); }
     if (e.key === 'Enter' && !e.shiftKey && e.target.tagName === 'TEXTAREA' && e.target.closest('form[data-form="chat"]')) {
       e.preventDefault(); e.target.closest('form').requestSubmit();
@@ -739,6 +853,12 @@
     } else if (kind === 'quickAdd') {
       const title = (ui.drafts.qTitle || '').trim(); if (!title) return;
       const agentId = ui.drafts.qAgent || ui.modal.agentId || (S.agents[0] && S.agents[0].id);
+      if (submitRun === 'sched') {
+        const k = ui.sched.kind; const sc = { title, agentId, project: ui.drafts.qProject || '', kind: k, time: ui.drafts.qTime || '09:00', days: ui.sched.days || [] };
+        if (k === 'once') { const at = ui.drafts.qAt ? new Date(ui.drafts.qAt).getTime() : 0; if (!at || at < Date.now()) { alert('اختار وقت بالمستقبل'); return; } sc.at = at; }
+        if (k === 'weekly' && !sc.days.length) { alert('اختار يوم واحد على الأقل'); return; }
+        act('addSchedule', sc); ui.drafts.qTitle = ''; ui.sched = { kind: 'now' }; clearField('qTitle'); ui.modal = null; ui.view = 'tasks'; const mm = document.getElementById('main'); if (mm) mm.dataset.mode = 'x'; render(); return;
+      }
       const ws = ui.qws.type === 'local' && ui.qws.folder ? { type: 'local', folder: ui.qws.folder } : ui.qws.type === 'cloud' && (ui.drafts.qRepo || '').trim() ? { type: 'cloud', repo: ui.drafts.qRepo.trim(), branch: (ui.drafts.qBranch || '').trim() || 'agent/task-' + Date.now().toString(36) } : null;
       act('addTask', { title, agentId, project: ui.drafts.qProject || '', run: submitRun === '1', files: ui.attach.quick || [], workspace: ws });
       ui.drafts.qTitle = ''; ui.attach.quick = []; ui.qws = { type: 'default' }; clearField('qTitle'); ui.modal = null; render();
@@ -760,6 +880,10 @@
     if (t.classList && t.classList.contains('modal-bg')) { ui.modal = null; return render(); }
     const go = t.closest('[data-go]');
     if (go) { document.getElementById('main') && (document.getElementById('main').dataset.mode = 'x'); ui.view = go.dataset.go; if (ui.view.startsWith('agent:')) act('warmChat', { id: ui.view.slice(6) }); ui.modal = null; ui.settingsMsg = null; if (!ui.view.startsWith('agent:')) ui.agentDraft = null; return render(); }
+    const thb = t.closest('[data-theme-set]'); if (thb) { act('saveSettings', { settings: { theme: thb.dataset.themeSet } }); return; }
+    const scb = t.closest('[data-sched]'); if (scb) { ui.sched = { kind: scb.dataset.sched, days: ui.sched.days || [] }; return render(); }
+    const dyb = t.closest('[data-day]'); if (dyb) { const d = Number(dyb.dataset.day); const ds = ui.sched.days || []; ui.sched.days = ds.includes(d) ? ds.filter((x) => x !== d) : [...ds, d]; return render(); }
+    const sri = t.closest('[data-sr-kind]'); if (sri) { const k = sri.dataset.srKind, id = sri.dataset.srId; ui.modal = null; const mm = document.getElementById('main'); if (mm) mm.dataset.mode = 'x'; if (k === 'task') ui.modal = { type: 'task', id }; else if (k === 'chat') { ui.view = 'agent:' + id; ui.agentDraft = null; act('warmChat', { id }); } else if (k === 'chain') { ui.view = 'chains'; ui.chainId = id; ui.pendingChain = null; } else if (k === 'knowledge') ui.view = 'knowledge'; return render(); }
     const kmb = t.closest('[data-keymode]'); if (kmb) { act('setKeyMode', { mode: kmb.dataset.keymode }); return; }
     const qw = t.closest('[data-qws]'); if (qw) { ui.qws = { type: qw.dataset.qws }; return render(); }
     const ua = t.closest('[data-unattach]'); if (ua) { (ui.attach[ua.dataset.unattach] || []).splice(Number(ua.dataset.i), 1); return render(); }
@@ -801,6 +925,15 @@
       case 'pickClaude': return act('pickClaude');
       case 'openLog': return act('openLog');
       case 'retryChat': return act('retryChat', { id });
+      case 'openSearch': return openSearch();
+      case 'saveKnowledge': { await act('saveKnowledge', { text: ui.drafts.knowledge != null ? ui.drafts.knowledge : S.knowledge }); delete ui.drafts.knowledge; return render(); }
+      case 'toggleSchedule': case 'deleteSchedule': case 'runScheduleNow': if (b.dataset.act === 'deleteSchedule' && !confirm('تحذف هالجدولة؟')) return; return act(b.dataset.act, { id });
+      case 'openSummaries': ui.modal = { type: 'summaries' }; return render();
+      case 'summaryNow': await act('summaryNow'); return render();
+      case 'loadDiff': { ui.diffs[id] = { loading: true }; render(); ui.diffs[id] = (await act('taskDiff', { id })) || { files: [] }; return render(); }
+      case 'revertAll': { if (!confirm('ترجّع كل الملفات اللي غيّرها هالتاسك لحالتها قبله؟ الملفات الجديدة اللي سواها تنحذف، وما تكدر تتراجع.')) return; const r = await act('revertTask', { id }); alert(r ? r.text : 'صار خطأ'); ui.diffs[id] = (await act('taskDiff', { id })) || { files: [] }; return render(); }
+      case 'revertFile': { const f = ui.diffs[id] && ui.diffs[id].files[Number(b.dataset.i)]; if (!f || !confirm('ترجّع ' + f.path + ' لحالته قبل التاسك؟')) return; const r = await act('revertTask', { id, files: [f.path] }); ui.diffs[id] = (await act('taskDiff', { id })) || { files: [] }; render(); if (r && !r.ok) alert(r.text); return; }
+      case 'mic': return toggleMic(b.dataset.key);
       case 'testKey': { ui.testing = id; ui.keyMsg = null; render(); await act('testKey', { id, deep: !!b.dataset.deep }); ui.testing = null; return render(); }
       case 'toggleKey': return act('toggleKey', { id });
       case 'removeKey': if (confirm('تحذف هذا المفتاح؟')) act('removeKey', { id }); return;
@@ -860,8 +993,53 @@
     }
   });
 
+  function openSearch() { ui.modal = { type: 'search' }; render(); setTimeout(() => { const el = document.getElementById('searchQ'); if (el) { el.focus(); el.select(); } }, 0); }
+
+  // ---------- الإملاء الصوتي ----------
+  async function toggleMic(key) {
+    if (ui.rec) {
+      const r = ui.rec; ui.rec = null; try { r.mr.stop(); } catch {} return;
+    }
+    if (!S.hasVoiceKey) { alert('الإملاء يحتاج مفتاح Groq أو OpenAI. أضفه من الإعدادات بقسم مفاتيح API (مفتاح Groq اللي عندك يشتغل).'); return; }
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { alert('ما گدرت أوصل للمايك: ' + e.message); return; }
+    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+    const mr = new MediaRecorder(stream, { mimeType: mime });
+    const chunks = [];
+    mr.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+    mr.onstop = async () => {
+      stream.getTracks().forEach((tr) => tr.stop());
+      ui.transcribing = key; render();
+      const blob = new Blob(chunks, { type: mime });
+      const b64 = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1] || ''); fr.readAsDataURL(blob); });
+      const r = await act('transcribe', { data: b64, mime: 'audio/webm' });
+      ui.transcribing = null;
+      if (r && r.ok && r.text) { ui.drafts[key] = ((ui.drafts[key] || '') + (ui.drafts[key] ? ' ' : '') + r.text).trim(); const el = document.getElementById(key); if (el) el.value = ui.drafts[key]; }
+      else if (r) alert(r.text || 'ما طلع نص');
+      render();
+      const el = document.getElementById(key); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    };
+    mr.start();
+    ui.rec = { mr, key, started: Date.now() };
+    render();
+    setTimeout(() => { if (ui.rec && ui.rec.mr === mr) toggleMic(key); }, 120000);
+  }
+
+  // ---------- المظهر ----------
+  let osDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  function applyTheme() {
+    const t = (S && S.settings.theme) || 'system';
+    document.documentElement.dataset.theme = t === 'dark' || (t === 'system' && osDark) ? 'dark' : 'light';
+  }
+  if (api.onUi) api.onUi((m) => {
+    if (!m) return;
+    if (m.cmd === 'quickAdd') { ui.modal = { type: 'quick' }; render(); setTimeout(() => { const q = document.getElementById('qTitle'); if (q) q.focus(); }, 50); }
+    if (m.cmd === 'search') openSearch();
+    if (m.cmd === 'osTheme') { osDark = !!m.dark; applyTheme(); }
+  });
+
   // ---------- البداية ----------
-  api.onState((s) => { S = s; scheduleRender(); });
+  api.onState((s) => { S = s; applyTheme(); scheduleRender(); });
   let raf = null;
   function scheduleRender() {
     if (raf) return;
@@ -871,5 +1049,5 @@
       render();
     });
   }
-  act('getState').then((s) => { S = s; render(); });
+  act('getState').then((s) => { S = s; applyTheme(); render(); });
 })();

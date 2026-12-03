@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, nativeImage, shell, Notification, Menu, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, nativeImage, shell, Notification, Menu, clipboard, Tray, globalShortcut, nativeTheme } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
@@ -59,6 +59,7 @@ let saveTimer = null, sendTimer = null;
 let resumeChats = [];
 let restarting = false;
 function changed() {
+  if (typeof trayLater === 'function' && tray) trayLater();
   if (state && state.updateWhenIdle && !restarting) setTimeout(maybeIdleUpdate, 0);
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
@@ -71,7 +72,7 @@ if (UPD) UPD.onChange = () => { if (!sendTimer) sendTimer = setTimeout(() => { s
 function snapshot() {
   const k = onKey();
   const settings = { ...state.settings, apiKeys: (state.settings.apiKeys || []).map(({ enc: _e, ...r }) => ({ ...r, exhausted: r.exhaustedUntil > now() })) };
-  return { ...state, settings, authNow: k ? { key: k.name, until: auth().limitUntil, mode: state.settings.keyMode || 'auto' } : null, running: [...procs.keys()], exeFound: !!resolveClaude(state.settings.claudePath), app: UPD ? { version: UPD.version, update: UPD.status } : { version: app.getVersion(), update: { state: 'idle' } } };
+  return { ...state, settings, authNow: k ? { key: k.name, until: auth().limitUntil, mode: state.settings.keyMode || 'auto' } : null, hotkeyActive: typeof hotkeyOn !== 'undefined' ? hotkeyOn : null, hasVoiceKey: (state.settings.apiKeys || []).some((x) => x.provider === 'groq' || x.provider === 'openai'), running: [...procs.keys()], exeFound: !!resolveClaude(state.settings.claudePath), app: UPD ? { version: UPD.version, update: UPD.status } : { version: app.getVersion(), update: { state: 'idle' } } };
 }
 function push() {
   if (!win || win.isDestroyed()) return;
@@ -83,7 +84,7 @@ function event(text, agentId) {
   state.events = state.events.slice(0, 150);
 }
 function notify(title, body) {
-  try { if (Notification.isSupported() && (!win || !win.isFocused())) new Notification({ title, body }).show(); } catch {}
+  try { if (Notification.isSupported() && (!win || !win.isFocused() || !win.isVisible())) { const n = new Notification({ title, body }); n.on('click', () => showWin()); n.show(); } } catch {}
 }
 
 // ---------- مفاتيح API الاحتياطية ----------
@@ -284,6 +285,7 @@ function instructions(ag, wsInfo) {
     'قسّم شغلك لخطوات بأداة TodoWrite وحدّثها أول بأول حتى يبين تقدمك بغرفة العمليات.',
     `إذا احتجت قرار أو موافقة، اكتب سؤالك بوضوح وخلّي آخر سطر بردك بالضبط: ${WAIT_MARK}`,
     'ردودك بالعربي ومختصرة. بنهاية الشغل اكتب ملخص قصير لشنو سويت ووين الملفات.',
+    knowledgeBlock(),
     ''
   ].filter(Boolean).join('\n');
 }
@@ -313,6 +315,7 @@ async function start(t, message, bypassOnce) {
   const wsAgent = t.workspace ? { ...ag, id: ag.id + '-' + (t.workspace.type === 'cloud' ? slug(t.workspace.repo) : 'x'), workspace: { ...ag.workspace, ...t.workspace } } : ag;
   try { wsInfo = await prepareWorkspace(wsAgent); } catch (e) { t.status = 'error'; t.error = 'مشكلة بمكان الشغل: ' + e.message; event(`${ag.name}: ما گدر يجهز مكان الشغل`, ag.id); return changed(); }
   t.cwd = wsInfo.cwd;
+  if (!t.sessionId) { t.baseHead = await git(['rev-parse', 'HEAD'], wsInfo.cwd).then((x) => x.trim()).catch(() => null); t.touched = []; }
   let prompt;
   if (t.sessionId && message) { prompt = message; addLog(t, 'me', message); }
   else if (t.sessionId) prompt = 'كمّل من وين ما وكفت.';
@@ -371,7 +374,11 @@ function onTaskEvent(t, ev) {
       else if (c.type === 'tool_use') {
         if (c.name === 'TodoWrite' && c.input && Array.isArray(c.input.todos)) {
           t.todos = c.input.todos.map((x) => ({ text: x.content, active: x.activeForm, status: x.status }));
-        } else addLog(t, 'tool', describeTool(c.name, c.input));
+        } else {
+          addLog(t, 'tool', describeTool(c.name, c.input));
+          const fp = c.input && (c.input.file_path || c.input.notebook_path);
+          if (fp && /^(Edit|Write|MultiEdit|NotebookEdit)$/.test(c.name)) { t.touched = t.touched || []; if (!t.touched.includes(fp)) t.touched.push(fp); }
+        }
       }
     }
   } else if (ev.type === 'result') {
@@ -748,6 +755,21 @@ const actions = {
   },
   setKeyMode: ({ mode }) => { state.settings.keyMode = mode; for (const id of [...chatProcs.keys()]) killChat(id); changed(); },
   backToSub: () => { auth().limitUntil = 0; auth().keyId = null; for (const id of [...chatProcs.keys()]) killChat(id); event('رجع يشتغل على اشتراك Claude'); changed(); },
+  saveKnowledge: ({ text }) => { state.knowledge = String(text || ''); state.knowledgeVer = (state.knowledgeVer || 0) + 1; changed(); },
+  addSchedule: (sc) => {
+    const item = { id: uid(), title: String(sc.title || '').trim(), agentId: sc.agentId, project: sc.project || '', workspace: sc.workspace || null, kind: sc.kind, time: sc.time || '09:00', days: sc.days || [], at: sc.at || null, enabled: true, createdAt: now() };
+    if (!item.title) return null;
+    item.nextAt = nextRun(item, now());
+    state.schedules = [...(state.schedules || []), item]; changed(); return item.id;
+  },
+  toggleSchedule: ({ id }) => { const sc = (state.schedules || []).find((x) => x.id === id); if (sc) { sc.enabled = !sc.enabled; sc.nextAt = sc.enabled ? nextRun(sc, now()) : null; changed(); } },
+  deleteSchedule: ({ id }) => { state.schedules = (state.schedules || []).filter((x) => x.id !== id); changed(); },
+  runScheduleNow: ({ id }) => { const sc = (state.schedules || []).find((x) => x.id === id); if (sc) runSchedule(sc); },
+  taskDiff: async ({ id }) => { const t = taskById(id); return t ? taskDiff(t) : null; },
+  revertTask: async ({ id, files }) => { const t = taskById(id); return t ? revertTask(t, files) : null; },
+  transcribe: ({ data, mime }) => transcribe(data, mime),
+  summaryNow: () => { const sm = buildSummary(dayKey(now())); state.summaries = [sm, ...(state.summaries || []).filter((x) => x.day !== sm.day)].slice(0, 14); changed(); return sm; },
+  applyPrefs: () => { setupHotkey(); return { hotkey: hotkeyOn }; },
   warmChat: ({ id }) => { const ag = agentById(id); if (ag) warmChat(ag); },
   retryChat: ({ id }) => { const ag = agentById(id); if (!ag) return; const last = [...ag.chat.messages].reverse().find((m) => m.role === 'me'); ag.chat.messages = ag.chat.messages.filter((m) => !(m.role === 'sys' && m.retry)); if (last) sendChat(ag, last.text, true); changed(); },
   pickFiles: async () => { const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] }); return r.canceled ? [] : r.filePaths; },
@@ -913,6 +935,216 @@ function setAppMenu() {
   ]));
 }
 
+
+// ================= المعرفة المشتركة =================
+function defaultKnowledge() {
+  return [
+    '# عني',
+    '- اسمي مصطفى، تقني تخدير ومبرمج.',
+    '',
+    '# مشاريعي',
+    '- medmax: منصة تعليم طبي لطلاب الجامعات (تطبيق، إنستغرام، بحث Google).',
+    '',
+    '# أسلوب الشغل',
+    '- النصوص العربية بالملفات والتصاميم بخط القاهرة العريض (Cairo Bold).',
+    '- أي ملف أو ملزمة تسويها حط بيها: "إعداد: مصطفى عبد" بالغلاف والفوتر.',
+    '- احجي وياي بالعراقي واختصر.',
+    ''
+  ].join('\n');
+}
+function knowledgeBlock() {
+  const k = String(state.knowledge || '').trim();
+  return k ? '[ملف المعرفة المشتركة، اعتمد عليه]\n' + k.slice(0, 12000) : '';
+}
+
+// ================= الجدولة =================
+const pad = (n) => String(n).padStart(2, '0');
+function nextRun(sc, from) {
+  const base = new Date(from || Date.now());
+  if (sc.kind === 'once') return sc.at && sc.at > (from || 0) ? sc.at : null;
+  const [hh, mm] = String(sc.time || '09:00').split(':').map(Number);
+  for (let i = 0; i < 8; i++) {
+    const d = new Date(base); d.setDate(d.getDate() + i); d.setHours(hh, mm, 0, 0);
+    if (d.getTime() <= base.getTime()) continue;
+    if (sc.kind === 'weekly' && !(sc.days || []).includes(d.getDay())) continue;
+    return d.getTime();
+  }
+  return null;
+}
+function runSchedule(sc) {
+  const t = { id: uid(), title: sc.title.split('\n')[0].slice(0, 120), prompt: sc.title, agentId: sc.agentId, project: sc.project || '', status: 'new', createdAt: now(), log: [], scheduleId: sc.id, workspace: sc.workspace || undefined };
+  state.tasks.push(t);
+  sc.lastRun = now();
+  event('تاسك مجدول بدأ: ' + t.title, sc.agentId);
+  if (sc.agentId === 'me') { notify('المكتب', 'تذكير: ' + t.title); changed(); }
+  else enqueue(t);
+}
+function tickSchedules() {
+  let dirty = false;
+  for (const sc of state.schedules || []) {
+    if (!sc.enabled) continue;
+    if (!sc.nextAt) { sc.nextAt = nextRun(sc, now()); dirty = true; }
+    if (sc.nextAt && sc.nextAt <= now()) {
+      runSchedule(sc);
+      sc.nextAt = nextRun(sc, now());
+      if (!sc.nextAt) sc.enabled = false;
+      dirty = true;
+    }
+  }
+  if (dirty) changed();
+}
+
+// ================= الملخص اليومي =================
+const dayKey = (ts) => { const d = new Date(ts); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
+function buildSummary(day) {
+  const inDay = (ts) => ts && dayKey(ts) === day;
+  const agents = state.agents.map((a) => {
+    const ts = state.tasks.filter((t) => t.agentId === a.id);
+    return {
+      id: a.id, name: a.name,
+      done: ts.filter((t) => t.status === 'done' && inDay(t.doneAt)).map((t) => t.title),
+      waiting: ts.filter((t) => t.status === 'waiting').map((t) => t.title),
+      errors: ts.filter((t) => t.status === 'error').map((t) => t.title),
+      chats: a.chat.messages.filter((m) => m.role === 'me' && inDay(m.ts)).length
+    };
+  });
+  const me = state.tasks.filter((t) => t.agentId === 'me');
+  const u = state.usage[new Date(day + 'T12:00:00').toISOString().slice(0, 10)] || state.usage[day] || { input: 0, output: 0, runs: 0 };
+  return { day, at: now(), agents, meDone: me.filter((t) => t.status === 'done' && inDay(t.doneAt)).map((t) => t.title), meOpen: me.filter((t) => t.status !== 'done').map((t) => t.title), tokens: u.input + u.output, runs: u.runs };
+}
+function tickSummary() {
+  if (state.settings.summaryOn === false) return;
+  const [hh, mm] = String(state.settings.summaryTime || '21:00').split(':').map(Number);
+  const d = new Date(); const at = new Date(); at.setHours(hh, mm, 0, 0);
+  const day = dayKey(d);
+  if (d >= at && state.lastSummaryDay !== day) {
+    state.lastSummaryDay = day;
+    const sm = buildSummary(day);
+    state.summaries = [sm, ...(state.summaries || []).filter((x) => x.day !== day)].slice(0, 14);
+    const done = sm.agents.reduce((n, a) => n + a.done.length, 0) + sm.meDone.length;
+    const wait = sm.agents.reduce((n, a) => n + a.waiting.length, 0);
+    event(`ملخص اليوم جاهز: ${done} خلصت، ${wait} تنتظرك`);
+    notify('ملخص اليوم', `${done} تاسك خلصت${wait ? `، و${wait} تنتظرك` : ''}`);
+    changed();
+  }
+}
+
+// ================= التغييرات (diff) =================
+function parseDiff(txt) {
+  const files = [];
+  let cur = null;
+  for (const line of txt.split('\n')) {
+    if (line.startsWith('diff --git ')) { const m = / b\/(.*)$/.exec(line); cur = { path: m ? m[1] : line, lines: [], add: 0, del: 0 }; files.push(cur); continue; }
+    if (!cur) continue;
+    if (/^(index |--- |\+\+\+ |new file mode|deleted file mode|similarity|rename )/.test(line)) { if (line.startsWith('new file')) cur.status = 'new'; if (line.startsWith('deleted file')) cur.status = 'deleted'; continue; }
+    if (line.startsWith('+')) cur.add++; else if (line.startsWith('-')) cur.del++;
+    if (cur.lines.length < 800) cur.lines.push(line);
+  }
+  return files;
+}
+async function taskDiff(t) {
+  if (!t.cwd) return { git: false, files: [], note: 'التاسك بعدها ما بدت' };
+  const isGit = await git(['rev-parse', '--is-inside-work-tree'], t.cwd).then(() => true).catch(() => false);
+  if (!isGit) return { git: false, files: (t.touched || []).map((p) => ({ path: p, lines: [], add: 0, del: 0, status: 'touched' })), note: 'الفولدر مو مستودع Git، فأكدر أبين بس أسماء الملفات اللي عدّلها.' };
+  const base = t.baseHead || 'HEAD';
+  let txt = await git(['diff', '--no-color', '--no-ext-diff', base], t.cwd).catch(() => '');
+  const untracked = (await git(['ls-files', '--others', '--exclude-standard'], t.cwd).catch(() => '')).split('\n').filter(Boolean);
+  for (const f of untracked.slice(0, 30)) {
+    try {
+      const full = path.join(t.cwd, f); const st = fs.statSync(full);
+      if (st.size > 200000) { txt += `\ndiff --git a/${f} b/${f}\nnew file mode 100644\n+[ملف كبير ${Math.round(st.size / 1024)}KB]`; continue; }
+      const body = fs.readFileSync(full, 'utf8');
+      txt += `\ndiff --git a/${f} b/${f}\nnew file mode 100644\n` + body.split('\n').map((l) => '+' + l).join('\n');
+    } catch {}
+  }
+  const commits = t.baseHead ? (await git(['log', '--oneline', t.baseHead + '..HEAD'], t.cwd).catch(() => '')).split('\n').filter(Boolean) : [];
+  return { git: true, files: parseDiff(txt.slice(0, 600000)), commits, untracked };
+}
+async function revertTask(t, files) {
+  if (!t.cwd) return { ok: false, text: 'ماكو شي أرجّعه' };
+  const d = await taskDiff(t);
+  if (!d.git) return { ok: false, text: 'الفولدر مو مستودع Git، فما أكدر أرجّع التغييرات بأمان.' };
+  const pick = files && files.length ? d.files.filter((f) => files.includes(f.path)) : d.files;
+  let n = 0;
+  for (const f of pick) {
+    try {
+      if (f.status === 'new' && d.untracked.includes(f.path)) { fs.rmSync(path.join(t.cwd, f.path), { force: true }); n++; }
+      else { await git(['checkout', t.baseHead || 'HEAD', '--', f.path], t.cwd); n++; }
+    } catch {}
+  }
+  addLog(t, 'tool', `رجّعت ${n} ملف لحالته قبل التاسك`);
+  event(`رجّعت تغييرات "${t.title}" (${n} ملف)`, t.agentId);
+  changed();
+  return { ok: true, text: `رجّعت ${n} ملف لحالته قبل التاسك` + (d.commits && d.commits.length ? '. انتبه: الـ commits اللي سواها تبقى بالسجل.' : '') };
+}
+
+// ================= الإملاء الصوتي =================
+async function transcribe(b64, mime) {
+  const keys = state.settings.apiKeys || [];
+  const pickBy = (id) => keys.find((k) => k.provider === id && dec(k));
+  const g = pickBy('groq'), o = pickBy('openai');
+  if (!g && !o) return { ok: false, text: 'الإملاء يحتاج مفتاح Groq أو OpenAI. أضفه من الإعدادات بقسم مفاتيح API.' };
+  const buf = Buffer.from(b64, 'base64');
+  const ext = /ogg/.test(mime) ? 'ogg' : /mp4|m4a/.test(mime) ? 'm4a' : 'webm';
+  const tries = g ? [['https://api.groq.com/openai/v1/audio/transcriptions', dec(g), 'whisper-large-v3'], ['https://api.groq.com/openai/v1/audio/transcriptions', dec(g), 'whisper-large-v3-turbo']] : [];
+  if (o) tries.push(['https://api.openai.com/v1/audio/transcriptions', dec(o), 'whisper-1']);
+  let last = '';
+  for (const [url, key, model] of tries) {
+    try {
+      const fd = new FormData();
+      fd.append('file', new Blob([buf], { type: mime || 'audio/webm' }), 'voice.' + ext);
+      fd.append('model', model); fd.append('language', 'ar'); fd.append('response_format', 'json');
+      const r = await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer ' + key }, body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.text != null) return { ok: true, text: String(j.text).trim() };
+      last = (j.error && j.error.message) || ('خطأ ' + r.status);
+    } catch (e) { last = e.message; }
+  }
+  return { ok: false, text: 'ما گدرت أحوّل الصوت لنص: ' + last };
+}
+
+// ================= الأيقونة جنب الساعة + الاختصار العام =================
+let tray = null;
+let quitting = false;
+function showWin() { if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+function trayMenu() {
+  if (!tray) return;
+  const running = state.tasks.filter((t) => t.status === 'running').length;
+  const waiting = state.tasks.filter((t) => t.status === 'waiting').length;
+  const line = (running ? running + ' يشتغلون' : 'الكل فاضي') + (waiting ? ` · ${waiting} تنتظرك` : '');
+  tray.setToolTip('المكتب — ' + line);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: line, enabled: false },
+    { type: 'separator' },
+    { label: 'افتح المكتب', click: showWin },
+    { label: 'تاسك سريع', click: () => { showWin(); win.webContents.send('ui', { cmd: 'quickAdd' }); } },
+    { label: 'بحث', click: () => { showWin(); win.webContents.send('ui', { cmd: 'search' }); } },
+    { type: 'separator' },
+    { label: 'إنهاء (يوقف كل الـ agents)', click: () => { quitting = true; app.quit(); } }
+  ]));
+}
+function setupTray() {
+  if (tray) return;
+  try {
+    const img = nativeImage.createFromPath(path.join(__dirname, 'icon.png')).resize({ width: 16, height: 16 });
+    tray = new Tray(img);
+    tray.on('click', showWin);
+    trayMenu();
+  } catch (e) { console.error('tray', e); }
+}
+let hotkeyOn = null;
+function setupHotkey() {
+  try { globalShortcut.unregisterAll(); } catch {}
+  hotkeyOn = null;
+  if (state.settings.hotkeyOn === false) return;
+  const acc = state.settings.hotkey || 'CommandOrControl+Shift+Space';
+  try {
+    if (globalShortcut.register(acc, () => { showWin(); win.webContents.send('ui', { cmd: 'quickAdd' }); })) hotkeyOn = acc;
+  } catch {}
+}
+let trayTimer = null;
+function trayLater() { if (trayTimer) return; trayTimer = setTimeout(() => { trayTimer = null; trayMenu(); }, 1000); }
+
 function createWindow() {
   setAppMenu();
   win = new BrowserWindow({
@@ -921,6 +1153,11 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.on('close', (e) => {
+    if (quitting || state.settings.keepInTray === false || !tray) return;
+    e.preventDefault(); win.hide();
+    if (!state.trayHintShown) { state.trayHintShown = true; notify('المكتب يبقى شغّال', 'الـ agents يكملون شغلهم. تلگاه بالأيقونة جنب الساعة.'); changed(); }
+  });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   // قائمة الكلك اليمين: نسخ ولصق
@@ -949,10 +1186,17 @@ function createWindow() {
 const single = app.requestSingleInstanceLock();
 if (!single) app.quit();
 else {
-  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.on('second-instance', () => showWin());
   app.whenReady().then(() => {
     if (process.platform === 'win32') app.setAppUserModelId('com.mustafa.almaktab');
     load(); createWindow(); schedule();
+    if (!state.schedules) state.schedules = [];
+    if (state.knowledge == null) state.knowledge = defaultKnowledge();
+    setupTray(); setupHotkey();
+    setInterval(() => { try { tickSchedules(); tickSummary(); } catch (e) { console.error(e); } }, 30000);
+    setTimeout(() => { try { tickSchedules(); tickSummary(); } catch {} }, 3000);
+    const sendTheme = () => { if (win) win.webContents.send('ui', { cmd: 'osTheme', dark: nativeTheme.shouldUseDarkColors }); };
+    nativeTheme.on('updated', sendTheme); win.webContents.on('did-finish-load', sendTheme);
     if (!state.settings.shortcutsDone) makeShortcuts(false);
     if (UPD) {
       setInterval(() => UPD.check(), 30 * 60 * 1000);
@@ -962,10 +1206,12 @@ else {
     for (const id of resumeChats) { const ag = agentById(id); if (ag) setTimeout(() => sendChat(ag, 'انقطع ردك لأن التطبيق رجع اشتغل. كمّل من وين ما وكفت.', true), 1500); }
     resumeChats = [];
   });
+  app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch {} });
   app.on('before-quit', () => {
+    quitting = true;
     for (const id of [...chatProcs.keys()]) killChat(id);
     for (const c of procs.values()) killTree(c);
     try { fs.writeFileSync(dataFile, JSON.stringify(state)); } catch {}
   });
-  app.on('window-all-closed', () => app.quit());
+  app.on('window-all-closed', () => { if (quitting || !tray || state.settings.keepInTray === false) app.quit(); });
 }
