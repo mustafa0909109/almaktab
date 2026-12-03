@@ -1,7 +1,7 @@
 {
   "name": "almaktab",
   "productName": "المكتب",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Almaktab - Claude agents office",
   "author": "Mustafa Abd",
   "main": "src/boot.js",

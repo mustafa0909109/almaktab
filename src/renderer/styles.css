@@ -409,3 +409,12 @@ html[data-theme="dark"] .kb{background:var(--surface)}
 html[data-theme="dark"] .m-act:hover{background:#2A2D33}
 html[data-theme="dark"] .pill.st-idle,html[data-theme="dark"] .st-idle{background:#2A2D33;color:#C9CBC6}
 html[data-theme="dark"] .bigav .cam{background:#33363C;color:#ECECE8;border-color:var(--bg)}
+
+/* ---------- نسخ الكود ---------- */
+.codewrap{margin:8px 0;border-radius:10px;overflow:hidden;background:#1A1B1E;direction:ltr;white-space:normal}
+.codewrap .code-bar{display:flex;align-items:center;justify-content:space-between;padding:6px 10px 6px 14px;background:#25272B;color:#B9BBB6}
+.code-lang{font-family:var(--mono);font-size:11.5px;font-weight:500}
+.code-copy{display:inline-flex;align-items:center;gap:5px;border:0;background:#33363C;color:#ECECE8;border-radius:7px;padding:4px 10px;font-size:12px;font-weight:700;direction:rtl}
+.code-copy:hover{background:#41454C}
+.code-copy.done{background:#1F6F54;color:#fff}
+.bubble .codewrap pre.code{margin:0;border-radius:0}

@@ -22,6 +22,7 @@
   const COLORS = ['blue', 'amber', 'green', 'purple', 'teal', 'gray'];
 
   const icon = {
+    copy: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
     search: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>',
     book: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>',
     mic: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
@@ -584,7 +585,7 @@
 
   function md(text) {
     let h = esc(text);
-    h = h.replace(/```[a-zA-Z0-9]*\n?([\s\S]*?)```/g, (m, code) => `<pre class="code">${code.replace(/\n$/, '')}</pre>`);
+    h = h.replace(/\n?```([a-zA-Z0-9+#._-]*)[ \t]*\n?([\s\S]*?)```\n?/g, (m, lang, code) => `<div class="codewrap"><div class="code-bar"><span class="code-lang">${lang || 'code'}</span><button type="button" class="code-copy" data-copycode="1">${icon.copy} نسخ</button></div><pre class="code">${code.replace(/\n$/, '')}</pre></div>`);
     h = h.replace(/`([^`\n]+)`/g, '<code>$1</code>');
     h = h.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>');
     h = h.replace(/^#{1,3} (.+)$/gm, '<b class="mh">$1</b>');
@@ -888,6 +889,7 @@
     const qw = t.closest('[data-qws]'); if (qw) { ui.qws = { type: qw.dataset.qws }; return render(); }
     const ua = t.closest('[data-unattach]'); if (ua) { (ui.attach[ua.dataset.unattach] || []).splice(Number(ua.dataset.i), 1); return render(); }
     const op = t.closest('[data-open]'); if (op) { act('openPath', { p: op.dataset.open }); return; }
+    const cc = t.closest('[data-copycode]'); if (cc) { const pre = cc.closest('.codewrap').querySelector('pre'); act('copyText', { text: pre.textContent }); cc.classList.add('done'); cc.innerHTML = '✓ انتسخ'; setTimeout(() => { cc.classList.remove('done'); cc.innerHTML = icon.copy + ' نسخ'; }, 1500); return; }
     const cpy = t.closest('[data-copy]'); if (cpy) { const a = agent(cpy.dataset.id); const m = a && a.chat.messages[Number(cpy.dataset.copy)]; if (m) { act('copyText', { text: m.text }); cpy.textContent = 'انتسخ ✓'; setTimeout(() => { cpy.textContent = 'نسخ'; }, 1200); } return; }
     const lnk = t.closest('[data-url]'); if (lnk) { e.preventDefault(); act('openUrl', { url: lnk.dataset.url }); return; }
     const sg = t.closest('[data-suggest]'); if (sg) { act('sendChat', { id: sg.dataset.id, text: sg.dataset.suggest }); return; }
