@@ -55,8 +55,18 @@
     error: ['وكف بخطأ', 'st-err'], done: ['خلص', 'st-done'], new: ['جديد', 'st-idle'], stopped: ['موقوف', 'st-idle']
   };
 
+  // منو عليه الدور بالتاسك: المنفذ أو المراجع
+  const reviewing = (t) => !!(t && t.review && t.review.phase === 'review' && !t.review.held);
+  const activeId = (t) => (reviewing(t) ? t.reviewerId : t.agentId);
+  function phaseLabel(t) {
+    const r = t.review; if (!r || !t.reviewerId) return '';
+    if (r.held) return 'باقي ملاحظات';
+    return { work: 'تنفيذ', review: 'مراجعة', fix: 'تعديل ' + ar(r.round), done: 'انراجع' }[r.phase] || '';
+  }
+  const reviewerSelect = (id, key, exec) => `<select id="${id}" data-draft="${key}"><option value="">بدون مراجع</option>${S.agents.filter((x) => x.id !== exec).map((x) => `<option value="${esc(x.id)}" ${draft(key, '') === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>`;
+
   function agentState(a) {
-    const ts = S.tasks.filter((t) => t.agentId === a.id);
+    const ts = S.tasks.filter((t) => activeId(t) === a.id);
     const pick = (st) => ts.filter((t) => t.status === st).sort((x, y) => (y.startedAt || y.createdAt) - (x.startedAt || x.createdAt))[0];
     const cur = pick('running') || pick('waiting') || pick('error') || pick('queued');
     if (cur) return { task: cur, status: cur.status };
@@ -73,9 +83,10 @@
     if (status === 'running') {
       const cur = t.todos && t.todos.find((x) => x.status === 'in_progress');
       bubble = cur ? cur.active || cur.text : lastTool(t) || 'يشتغل…';
+      if (reviewing(t)) bubble = 'مراجعة: ' + bubble;
       const pct = t.todos && t.todos.length ? Math.round(100 * t.todos.filter((x) => x.status === 'completed').length / t.todos.length) : null;
       if (pct != null) bubble += ` (${ar(pct)}٪)`;
-    } else if (status === 'waiting') bubble = t.waitReason === 'permission' ? 'يحتاج موافقتك!' : 'عندي سؤال!';
+    } else if (status === 'waiting') bubble = t.waitReason === 'permission' ? 'يحتاج موافقتك!' : t.waitReason === 'review' ? 'ينتظر قرارك!' : 'عندي سؤال!';
     else if (status === 'error') bubble = 'صار خطأ!';
     else if (status === 'queued') bubble = 'بالدور…';
     else if (status === 'chat') bubble = 'يكتبلك…';
@@ -253,6 +264,9 @@
       if (t.waitReason === 'permission') {
         body += `<div class="note">يريد يسوي شي يحتاج موافقتك:\n${esc((t.denials || []).join('\n'))}</div>`;
         btns = `<button class="btn dark" data-act="allowTask" data-id="${t.id}">اسمحله وكمّل</button>${talk}`;
+      } else if (t.waitReason === 'review') {
+        body += `<div class="note">${esc(t.result || '')}</div>`;
+        btns = `<button class="btn dark" data-act="finishTask" data-id="${t.id}">اقبله</button><button class="btn" data-act="openTask" data-id="${t.id}">التفاصيل</button>`;
       } else {
         body += `<div class="note">${esc(t.result || '')}</div>`;
         btns = `<button class="btn dark" data-go="agent:${esc(a.id)}">رد عليه</button><button class="btn" data-act="openTask" data-id="${t.id}">التفاصيل</button>`;
@@ -278,7 +292,7 @@
     return `<article class="card agent-card ${cls}">
       <div class="ac-top">${avatar(a)}
         <div class="who"><div class="n">${esc(a.name)}</div><div class="r">${esc(a.role)}</div>
-          <div class="row" style="margin-top:4px;gap:6px"><span class="badge">${esc(prettyModel((t && t.status === 'running' && t.model) || a.model))}</span>${a.workspace.type === 'cloud' ? '<span class="badge">cloud</span>' : ''}</div></div>
+          <div class="row" style="margin-top:4px;gap:6px"><span class="badge">${esc(prettyModel((t && t.status === 'running' && t.model) || a.model))}</span>${a.workspace.type === 'cloud' ? '<span class="badge">cloud</span>' : ''}${t && status !== 'idle' && phaseLabel(t) ? `<span class="pill st-idle">${phaseLabel(t)}</span>` : ''}</div></div>
         <span class="pill ${pill[1]}">${pill[0]}</span></div>
       ${body}
       <div class="row">${btns}</div>
@@ -303,6 +317,8 @@
       <input id="newTitle" class="big" data-draft="newTitle" value="${esc(draft('newTitle', ''))}" placeholder="اكتب التاسك… مثلاً: سوّي صفحة تسجيل دخول بالكود" autocomplete="off">
       <label class="sr" for="newAgent">لمن</label>
       <select id="newAgent" data-draft="newAgent">${opts}</select>
+      <label class="sr" for="newReviewer">المراجع</label>
+      ${draft('newAgent') !== 'me' ? reviewerSelect('newReviewer', 'newReviewer', draft('newAgent', S.agents[0] && S.agents[0].id)) : ''}
       <label class="sr" for="newProject">المشروع</label>
       <input id="newProject" class="inp" style="width:150px" data-draft="newProject" value="${esc(draft('newProject', ''))}" placeholder="المشروع">
       <button class="btn" type="submit" data-run="0">أضف</button>
@@ -330,12 +346,12 @@
     const a = t.agentId === 'me' ? null : agent(t.agentId);
     const st = STATUS[t.status] || STATUS.new;
     const done = t.todos && t.todos.length ? t.todos.filter((x) => x.status === 'completed').length / t.todos.length : null;
-    const sub = t.status === 'waiting' ? (t.waitReason === 'approval' ? 'تنتظر موافقتك' : t.waitReason === 'permission' ? 'يحتاج موافقتك' : 'عنده سؤال') : t.status === 'error' ? 'وكف بخطأ' : t.status === 'queued' ? 'بالدور' : t.status === 'stopped' ? 'موقوف' : '';
+    const sub = t.status === 'waiting' ? (t.waitReason === 'approval' ? 'تنتظر موافقتك' : t.waitReason === 'permission' ? 'يحتاج موافقتك' : t.waitReason === 'review' ? 'ينتظر قرارك' : 'عنده سؤال') : t.status === 'error' ? 'وكف بخطأ' : t.status === 'queued' ? 'بالدور' : t.status === 'stopped' ? 'موقوف' : '';
     return `<button class="tcard ${t.status === 'waiting' ? 'wait' : t.status === 'error' ? 'err' : t.status === 'done' ? 'done' : ''}" data-act="openTask" data-id="${t.id}">
       <div class="tt">${esc(t.title)}</div>
       ${t.status === 'running' && done != null ? `<div class="bar" style="height:4px"><i style="width:${Math.round(done * 100)}%"></i></div>` : ''}
       ${sub ? `<div style="font-size:12px" class="${st[1] === 'st-err' ? '' : ''}"><span class="pill ${st[1]}" style="font-size:11px;padding:2px 8px">${sub}</span></div>` : ''}
-      <div class="meta"><span>${esc([t.project, t.chainId ? 'ضمن سلسلة' : ''].filter(Boolean).join(' · '))}</span>${avatar(a)}</div>
+      <div class="meta"><span>${esc([t.project, t.chainId ? 'ضمن سلسلة' : '', phaseLabel(t)].filter(Boolean).join(' · '))}</span><span class="pair">${avatar(a)}${t.reviewerId && agent(t.reviewerId) ? avatar(agent(t.reviewerId)) : ''}</span></div>
     </button>`;
   }
 
@@ -356,7 +372,11 @@
         if (t.status === 'error' && !t.sessionId) btns.push(`<button class="btn pri" data-act="runTask" data-id="${t.id}">أعد المحاولة</button>`);
         if (['running', 'queued'].includes(t.status)) btns.push(`<button class="btn" data-act="stopTask" data-id="${t.id}">إيقاف</button>`);
         if (t.status === 'waiting' && t.waitReason === 'permission') btns.push(`<button class="btn dark" data-act="allowTask" data-id="${t.id}">اسمحله وكمّل</button>`);
-        if (t.status !== 'done' && t.status !== 'running') btns.push(`<button class="btn" data-act="finishTask" data-id="${t.id}">علّمها خالصة</button>`);
+        if (t.status === 'waiting' && t.waitReason === 'review' && t.review) {
+          if (t.review.held) btns.push(`<button class="btn pri" data-act="resumeTask" data-id="${t.id}">جولة تعديل ثانية</button>`);
+          else if (agent(t.reviewerId) && t.reviewerId !== t.agentId) btns.push(`<button class="btn pri" data-act="resumeTask" data-id="${t.id}">رجّعه للمراجع</button>`);
+        }
+        if (t.status !== 'done' && t.status !== 'running') btns.push(`<button class="btn" data-act="finishTask" data-id="${t.id}">${t.waitReason === 'review' ? 'اقبله' : 'علّمها خالصة'}</button>`);
         if (t.cwd) btns.push(`<button class="btn" data-act="openPath" data-p="${esc(t.cwd)}">افتح الفولدر</button>`);
       }
       btns.push(`<button class="btn danger" data-act="deleteTask" data-id="${t.id}">حذف</button>`);
@@ -365,6 +385,8 @@
       return `<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" aria-label="${esc(t.title)}" data-stop="1">
         <div class="row" style="justify-content:space-between"><h2>${esc(t.title)}</h2><button class="btn sm" data-act="closeModal" aria-label="سكّر">✕</button></div>
         <div class="row">${avatar(a)}<span>${esc(whoName(t.agentId))}</span><span class="pill ${st[1]}">${st[0]}</span>${t.model ? `<span class="badge">${esc(prettyModel(t.model))}</span>` : ''}${t.project ? `<span class="muted" style="font-size:13px">${esc(t.project)}</span>` : ''}</div>
+        ${t.reviewerId ? `<div class="row">${agent(t.reviewerId) ? avatar(agent(t.reviewerId)) : ''}<span>المراجع: ${esc(whoName(t.reviewerId))}</span><span class="pill st-idle">${phaseLabel(t)}</span></div>` : ''}
+        ${t.review && t.review.history.length ? `<div class="fld"><b style="font-size:14px">ملاحظات المراجع</b>${t.review.history.map((h) => `<div class="note">${h.verdict === 'ok' ? '✓ موافق' : '✗ طلب تعديل'}${h.notes ? '\n' + esc(h.notes) : ''}</div>`).join('')}</div>` : ''}
         ${editable ? `<label class="fld" for="editPrompt">الطلب<textarea id="editPrompt" class="inp" rows="4" data-task-edit="${t.id}">${esc(t.prompt)}</textarea></label>
           ${!me ? `<label class="fld" for="editAgent">لمن<select id="editAgent" data-task-agent="${t.id}">${S.agents.map((x) => `<option value="${esc(x.id)}" ${x.id === t.agentId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : ''}`
           : `<div class="note" style="max-height:none">${esc(t.prompt)}</div>`}
@@ -416,6 +438,7 @@
           <label class="fld" for="qAgent" style="flex:1">لمن<select id="qAgent" data-draft="qAgent">${S.agents.map((x) => `<option value="${esc(x.id)}" ${x.id === sel ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="me" ${sel === 'me' ? 'selected' : ''}>أنا</option></select></label>
           <label class="fld" for="qProject" style="flex:1">المشروع<input id="qProject" class="inp" data-draft="qProject" value="${esc(draft('qProject', ''))}"></label>
         </div>
+        ${sel !== 'me' && ui.sched.kind === 'now' ? `<label class="fld" for="qReviewer">المراجع (اختياري)${reviewerSelect('qReviewer', 'qReviewer', sel)}<span class="help">يفحص الشغل ويرجّع ملاحظاته للمنفذ. يزيد الوقت والاستهلاك.</span></label>` : ''}
         ${sel !== 'me' ? `<div class="fld">وين يشتغل؟<div class="seg" style="grid-template-columns:repeat(3,minmax(0,1fr))"><button type="button" class="${ui.qws.type === 'default' ? 'on' : ''}" data-qws="default">مكانه الافتراضي</button><button type="button" class="${ui.qws.type === 'local' ? 'on' : ''}" data-qws="local">فولدر بحاسبتي</button><button type="button" class="${ui.qws.type === 'cloud' ? 'on' : ''}" data-qws="cloud">مستودع سحابي</button></div>
           ${ui.qws.type === 'local' ? `<div class="row" style="flex-wrap:nowrap"><span class="inp mono" style="flex:1;display:flex;align-items:center;overflow:hidden;white-space:nowrap;font-size:12px">${esc(ui.qws.folder || 'ما اخترت فولدر بعد')}</span><button type="button" class="btn" data-act="qPickDir">اختار</button></div>` : ''}
           ${ui.qws.type === 'cloud' ? `<div class="row"><input id="qRepo" class="inp mono" style="flex:2" data-draft="qRepo" value="${esc(draft('qRepo', ''))}" placeholder="github.com/user/repo"><input id="qBranch" class="inp mono" style="flex:1" data-draft="qBranch" value="${esc(draft('qBranch', ''))}" placeholder="الفرع (اختياري)"></div>` : ''}
@@ -438,7 +461,7 @@
     if (!ui.agentDraft || ui.agentDraft.id !== id) ui.agentDraft = JSON.parse(JSON.stringify({ ...a, chat: undefined }));
     const d = ui.agentDraft;
     const { task: t, status } = agentState(a);
-    const waiting = S.tasks.find((x) => x.agentId === a.id && x.status === 'waiting' && x.sessionId);
+    const waiting = S.tasks.find((x) => activeId(x) === a.id && x.status === 'waiting' && x.sessionId);
     const dirty = agentKey(d) !== agentKey(a);
     const seg = (key, items, val) => `<div class="seg" style="grid-template-columns:repeat(${items.length},minmax(0,1fr))">${items.map(([v, l]) => `<button type="button" class="${val === v ? 'on' : ''}" data-ad="${key}" data-v="${v}">${l}</button>`).join('')}</div>`;
     const msgs = chatHtml(a);
@@ -790,6 +813,12 @@
     if (el.dataset.taskAgent) act('updateTask', { id: el.dataset.taskAgent, patch: { agentId: el.value } });
     if (el.dataset.adf && el.type === 'checkbox') render();
     if (el.dataset.draft && el.tagName === 'SELECT') ui.drafts[el.dataset.draft] = el.value;
+    // قائمة المراجعين تتغير ويا المنفذ
+    if (el.dataset.draft === 'newAgent' || el.dataset.draft === 'qAgent') {
+      const rk = el.dataset.draft === 'qAgent' ? 'qReviewer' : 'newReviewer';
+      if (ui.drafts[rk] === el.value) ui.drafts[rk] = '';
+      ui.forceRender = true; render();
+    }
   });
   function refreshSave() {
     const b = document.querySelector('[data-act="saveAgent"]');
@@ -845,8 +874,8 @@
     if (kind === 'addTask') {
       const title = (ui.drafts.newTitle || '').trim(); if (!title) return;
       const agentId = ui.drafts.newAgent || (S.agents[0] && S.agents[0].id);
-      act('addTask', { title, agentId, project: ui.drafts.newProject || '', run: submitRun === '1' });
-      ui.drafts.newTitle = ''; clearField('newTitle'); render();
+      act('addTask', { title, agentId, project: ui.drafts.newProject || '', run: submitRun === '1', reviewerId: ui.drafts.newReviewer || undefined });
+      ui.drafts.newTitle = ''; ui.drafts.newReviewer = ''; clearField('newTitle'); render();
     } else if (kind === 'quickAdd') {
       const title = (ui.drafts.qTitle || '').trim(); if (!title) return;
       const agentId = ui.drafts.qAgent || ui.modal.agentId || (S.agents[0] && S.agents[0].id);
@@ -857,8 +886,8 @@
         act('addSchedule', sc); ui.drafts.qTitle = ''; ui.sched = { kind: 'now' }; clearField('qTitle'); ui.modal = null; ui.view = 'tasks'; const mm = document.getElementById('main'); if (mm) mm.dataset.mode = 'x'; render(); return;
       }
       const ws = ui.qws.type === 'local' && ui.qws.folder ? { type: 'local', folder: ui.qws.folder } : ui.qws.type === 'cloud' && (ui.drafts.qRepo || '').trim() ? { type: 'cloud', repo: ui.drafts.qRepo.trim(), branch: (ui.drafts.qBranch || '').trim() || 'agent/task-' + Date.now().toString(36) } : null;
-      act('addTask', { title, agentId, project: ui.drafts.qProject || '', run: submitRun === '1', files: ui.attach.quick || [], workspace: ws });
-      ui.drafts.qTitle = ''; ui.attach.quick = []; ui.qws = { type: 'default' }; clearField('qTitle'); ui.modal = null; render();
+      act('addTask', { title, agentId, project: ui.drafts.qProject || '', run: submitRun === '1', files: ui.attach.quick || [], workspace: ws, reviewerId: ui.drafts.qReviewer || undefined });
+      ui.drafts.qReviewer = ''; ui.drafts.qTitle = ''; ui.attach.quick = []; ui.qws = { type: 'default' }; clearField('qTitle'); ui.modal = null; render();
     } else if (kind === 'chat') {
       const id = f.dataset.id, k = 'chat-' + id, text = (ui.drafts[k] || '').trim(); const files = ui.attach[k] || [];
       if (!text && !files.length) return;

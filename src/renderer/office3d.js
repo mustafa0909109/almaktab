@@ -8,20 +8,21 @@
   const LOOKS = { 'medmax-dev': 'glasses', 'medmax-editor': 'headphones', assistant: 'bun', 'my-dev': 'cap' };
   const LOOK_ORDER = ['glasses', 'headphones', 'bun', 'cap', 'plain', 'curly'];
   const SCREEN = { running: '#5B9BFF', chat: '#5B9BFF', waiting: '#F59E0B', error: '#EF4444' };
-  const AISLE = -1.9, WALK_SPEED = 3.2, SEAT_BACK = 0.95, SIT_HIP = 0.62, STAND_HIP = 0.86;
-  const HOME = { az: 0.2, pol: 0.98, dist: 17.2 };
+  const AISLE = -5.1, WALK_SPEED = 3.2, SEAT_BACK = 0.95, SIT_HIP = 0.62, STAND_HIP = 0.86;
+  const HOME = { az: 0.2, pol: 0.92, dist: 31 };
+  const LX = -5.4, LZ = 5; // إزاحة ركن الاستراحة
   // أماكن الاستراحة: أول اثنين على القنفة والباقين واگفين
   const LOUNGE = [
     { x: -6.9, z: -4.55, face: 0, sit: true }, { x: -5.3, z: -4.55, face: 0, sit: true },
-    { x: -3.7, z: -2.2, face: -0.8 }, { x: -7.6, z: -0.5, face: 1.1 }, { x: -4.9, z: 0.3, face: -0.2 },
-    { x: -6.8, z: 2.2, face: 0.6 }, { x: -3.6, z: 2.4, face: -0.3 }, { x: -7.4, z: 3.6, face: 0.9 }, { x: -5.1, z: 4.1, face: 0 }, { x: -3.3, z: 4.6, face: -0.4 }
-  ];
+    { x: -3.9, z: -2.3, face: -0.8 }, { x: -7.6, z: -0.6, face: 1.1 }, { x: -5.1, z: 0.4, face: -0.2 },
+    { x: -6.8, z: 1.9, face: 0.6 }, { x: -3.9, z: 2.1, face: -0.3 }, { x: -8.1, z: 2.4, face: 0.9 }, { x: -5.4, z: 3.1, face: 0 }, { x: -3.2, z: 0.2, face: -0.9 }
+  ].map((p) => Object.assign({}, p, { x: p.x + LX, z: p.z + LZ }));
 
   let wrap, labels, canvas, renderer, scene, camera, ray, resizeObs;
   let running = false, lastT = 0, failed = false;
   const people = new Map(), desks = new Map(), mats = new Map();
   const cam = { az: HOME.az, pol: HOME.pol, dist: HOME.dist, taz: HOME.az, tpol: HOME.pol, tdist: HOME.dist };
-  const decor = { steam: [], clockH: null, clockM: null };
+  const decor = { steam: [], leds: [], clockH: null, clockM: null, board: null, boardKey: '', redraw: [] };
 
   // ---------- أدوات الرسم ----------
   function mat(color, extra) {
@@ -55,78 +56,125 @@
     return t;
   }
 
-  // ---------- الغرفة ----------
+  // ---------- الشركة ----------
+  // نص عربي مرسوم على لوحة، ويعاد رسمه من يتحمل خط القاهرة
+  function textPlane(text, w, h, x, y, z, parent, opt) {
+    const o = Object.assign({ bg: '#1E2023', fg: '#FFFFFF' }, opt);
+    const m = new T.MeshBasicMaterial({ transparent: true });
+    const draw = () => {
+      const cw = 512, ch = Math.round((512 * h) / w);
+      if (m.map) m.map.dispose();
+      m.map = texture(cw, ch, (g) => {
+        g.fillStyle = o.bg; g.beginPath(); g.roundRect(0, 0, cw, ch, ch * 0.24); g.fill();
+        let size = ch * 0.56; g.font = '800 ' + size + 'px Cairo, sans-serif';
+        const tw = g.measureText(text).width; if (tw > cw * 0.9) g.font = '800 ' + (size * cw * 0.9) / tw + 'px Cairo, sans-serif';
+        g.fillStyle = o.fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.direction = 'rtl'; g.fillText(text, cw / 2, ch / 2 + ch * 0.03);
+      });
+      m.needsUpdate = true;
+    };
+    draw(); decor.redraw.push(draw);
+    const p = new T.Mesh(new T.PlaneGeometry(w, h), m); p.position.set(x, y, z); (parent || scene).add(p);
+    return p;
+  }
+  // حاجز زجاجي من (x1,z1) إلى (x2,z2)
+  function glass(x1, z1, x2, z2) {
+    const len = Math.hypot(x2 - x1, z2 - z1), g = new T.Group();
+    g.position.set((x1 + x2) / 2, 0, (z1 + z2) / 2); g.rotation.y = Math.atan2(-(z2 - z1), x2 - x1); scene.add(g);
+    const pane = mesh(new T.BoxGeometry(len, 2.3, 0.04), mat('#BFE3EA', { transparent: true, opacity: 0.16, depthWrite: false, roughness: 0.15 }), 0, 1.2, 0, g);
+    pane.castShadow = false; pane.receiveShadow = false;
+    [0.05, 2.38].forEach((y) => box(len, 0.08, 0.09, '#3A4448', 0, y, 0, g));
+    const n = Math.max(1, Math.round(len / 1.6));
+    for (let i = 0; i <= n; i++) box(0.07, 2.38, 0.09, '#3A4448', -len / 2 + (len / n) * i, 1.19, 0, g);
+  }
+  function carpet(x, z, w, d, color) { const c = slab(w, 0.03, d, 0.35, color, x, 0.016, z, scene); c.castShadow = false; }
+  function officeChair(x, z, ry, color, parent) {
+    const g = new T.Group(); g.position.set(x, 0, z); g.rotation.y = ry; (parent || scene).add(g);
+    slab(0.62, 0.11, 0.58, 0.16, color, 0, 0.55, 0, g); slab(0.6, 0.7, 0.11, 0.05, color, 0, 1.0, -0.3, g);
+    cyl(0.05, 0.05, 0.46, '#3A4044', 0, 0.3, 0, g); cyl(0.3, 0.3, 0.05, '#3A4044', 0, 0.06, 0, g);
+  }
+
   function buildRoom() {
-    const floorTex = texture(512, 512, (g, w, h) => {
+    const floorTex = texture(512, 512, (g, w) => {
       const tones = ['#D9BC93', '#D3B489', '#DEC29B', '#CFAF84'];
       for (let i = 0; i < 8; i++) {
         for (let j = -1; j < 3; j++) {
           const x = j * 256 + (i % 3) * 90;
           g.fillStyle = tones[(i * 3 + j + 4) % 4]; g.fillRect(x, i * 64, 256, 64);
-          g.fillStyle = 'rgba(110,75,40,.28)'; g.fillRect(x, i * 64, 2, 64);
+          g.fillStyle = 'rgba(110,75,40,.26)'; g.fillRect(x, i * 64, 2, 64);
         }
-        g.fillStyle = 'rgba(110,75,40,.28)'; g.fillRect(0, i * 64, w, 2);
+        g.fillStyle = 'rgba(110,75,40,.26)'; g.fillRect(0, i * 64, w, 2);
       }
     });
-    floorTex.wrapS = floorTex.wrapT = T.RepeatWrapping; floorTex.repeat.set(4, 3);
-    const floor = mesh(new T.PlaneGeometry(19, 13), new T.MeshStandardMaterial({ map: floorTex, roughness: 0.75 }), 0, 0, 0.5, scene);
+    floorTex.wrapS = floorTex.wrapT = T.RepeatWrapping; floorTex.repeat.set(6, 4);
+    const floor = mesh(new T.PlaneGeometry(30, 20), new T.MeshStandardMaterial({ map: floorTex, roughness: 0.72 }), 0, 0, 0, scene);
     floor.rotation.x = -Math.PI / 2; floor.castShadow = false;
-    box(19, 0.4, 13, '#A98A66', 0, -0.22, 0.5, scene);
+    box(30.2, 0.5, 20.2, '#A98A66', 0, -0.27, 0, scene);
 
     // الحايط الخلفي والجانبي: وجه واحد حتى ما يحجب الرؤية من برّه
-    const back = mesh(new T.PlaneGeometry(19, 5), mat('#F2ECE0'), 0, 2.5, -6, scene); back.castShadow = false;
-    const side = mesh(new T.PlaneGeometry(13, 5), mat('#E9E0D0'), -9.5, 2.5, 0.5, scene); side.rotation.y = Math.PI / 2; side.castShadow = false;
-    box(19, 0.22, 0.08, '#CDBFA8', 0, 0.11, -5.96, scene);
-    box(0.08, 0.22, 13, '#CDBFA8', -9.46, 0.11, 0.5, scene);
+    const back = mesh(new T.PlaneGeometry(30, 5.6), mat('#F2ECE0'), 0, 2.8, -10, scene); back.castShadow = false;
+    const side = mesh(new T.PlaneGeometry(20, 5.6), mat('#E9E0D0'), -15, 2.8, 0, scene); side.rotation.y = Math.PI / 2; side.castShadow = false;
+    box(30, 0.24, 0.08, '#CDBFA8', 0, 0.12, -9.96, scene); box(0.08, 0.24, 20, '#CDBFA8', -14.96, 0.12, 0, scene);
+    box(30, 0.16, 0.14, '#FBFAF7', 0, 5.62, -9.95, scene); box(0.14, 0.16, 20, '#FBFAF7', -14.95, 5.62, 0, scene);
 
-    // الشبابيك
+    // شبابيك تطل على المدينة
     const sky = texture(256, 192, (g, w, h) => {
       const gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, '#9FCDF0'); gr.addColorStop(0.65, '#DDEFFA'); gr.addColorStop(1, '#FBEFD6');
       g.fillStyle = gr; g.fillRect(0, 0, w, h);
       g.fillStyle = 'rgba(255,255,255,.85)';
-      [[60, 55, 20], [84, 48, 26], [110, 58, 18], [185, 85, 16], [204, 80, 21]].forEach(([x, y, r]) => { g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); });
-      g.fillStyle = '#A9C3B0';
-      for (let x = 0; x < w; x += 34) g.fillRect(x, h - 24 - ((x * 7) % 31), 28, 60);
+      [[60, 45, 18], [82, 39, 24], [106, 47, 16], [188, 68, 14], [205, 64, 19]].forEach(([x, y, r]) => { g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); });
+      for (let i = 0; i < 12; i++) {
+        const bh = 34 + ((i * 29) % 58), x = i * 22;
+        g.fillStyle = i % 2 ? '#9DB6C4' : '#B4C8BE'; g.fillRect(x, h - bh, 19, bh);
+        g.fillStyle = 'rgba(255,245,200,.85)';
+        for (let y = h - bh + 6; y < h - 6; y += 11) { g.fillRect(x + 4, y, 4, 5); g.fillRect(x + 11, y, 4, 5); }
+      }
     });
     const win = (x) => {
-      const p = new T.Mesh(new T.PlaneGeometry(3, 1.9), new T.MeshBasicMaterial({ map: sky })); p.position.set(x, 2.9, -5.97); scene.add(p);
-      [[3.2, 0.12, x, 3.9], [3.2, 0.12, x, 1.9], [0.12, 2.1, x - 1.55, 2.9], [0.12, 2.1, x + 1.55, 2.9], [0.08, 1.9, x, 2.9]].forEach(([w, h, px, py]) => box(w, h, 0.12, '#FBFAF7', px, py, -5.93, scene));
-      box(3.45, 0.1, 0.26, '#E2D9C9', x, 1.81, -5.87, scene);
+      const p = new T.Mesh(new T.PlaneGeometry(3, 2.5), new T.MeshBasicMaterial({ map: sky })); p.position.set(x, 3, -9.97); scene.add(p);
+      [[3.2, 0.12, x, 4.3], [3.2, 0.12, x, 1.7], [0.12, 2.7, x - 1.55, 3], [0.12, 2.7, x + 1.55, 3], [0.07, 2.5, x, 3]].forEach(([w, h, px, py]) => box(w, h, 0.12, '#FBFAF7', px, py, -9.93, scene));
+      box(3.45, 0.1, 0.26, '#E2D9C9', x, 1.61, -9.87, scene);
     };
-    win(1.2); win(6.3);
+    [-5.6, 5.2, 10.4].forEach(win);
 
-    // اللافتة
-    const signMat = new T.MeshBasicMaterial({ transparent: true });
-    const drawSign = () => {
-      signMat.map = texture(512, 160, (g, w, h) => {
-        g.fillStyle = '#1E2023'; g.beginPath(); g.roundRect(0, 0, w, h, 38); g.fill();
-        g.fillStyle = '#fff'; g.font = '800 82px Cairo, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.direction = 'rtl';
-        g.fillText('المكتب', w / 2, h / 2 + 4);
-      });
-      signMat.needsUpdate = true;
-    };
-    drawSign();
-    if (document.fonts && document.fonts.load) document.fonts.load('800 82px Cairo', 'المكتب').then(drawSign).catch(() => {});
-    const sign = new T.Mesh(new T.PlaneGeometry(2.4, 0.75), signMat); sign.position.set(-2.4, 3.75, -5.95); scene.add(sign);
-
-    // الساعة
-    const clock = new T.Group(); clock.position.set(-2.4, 2.55, -5.92); scene.add(clock);
-    const rim = cyl(0.46, 0.46, 0.08, '#24262A', 0, 0, 0, clock); rim.rotation.x = Math.PI / 2;
-    const face = cyl(0.39, 0.39, 0.1, '#FBFAF7', 0, 0, 0, clock); face.rotation.x = Math.PI / 2;
+    // اسم الشركة والساعة وشاشة العمليات
+    textPlane('المكتب', 3.4, 1.05, -1.9, 4.65, -9.94);
+    const clock = new T.Group(); clock.position.set(1.9, 4.65, -9.9); scene.add(clock);
+    const rim = cyl(0.52, 0.52, 0.08, '#24262A', 0, 0, 0, clock); rim.rotation.x = Math.PI / 2;
+    const face = cyl(0.44, 0.44, 0.1, '#FBFAF7', 0, 0, 0, clock); face.rotation.x = Math.PI / 2;
     const hand = (len, w) => { const g = new T.Group(); g.position.z = 0.07; box(w, len, 0.02, '#24262A', 0, len / 2 - 0.03, 0, g); clock.add(g); return g; };
-    decor.clockH = hand(0.22, 0.05); decor.clockM = hand(0.32, 0.032);
-
-    // رف الكتب على الحايط الجانبي
-    const shelf = new T.Group(); shelf.position.set(-9.28, 2.7, 2.2); shelf.rotation.y = Math.PI / 2; scene.add(shelf);
-    const books = ['#3567CF', '#E08A1E', '#28A05C', '#14807A', '#7A7A74', '#B4533C', '#6B4FC8'];
-    [0, -0.95].forEach((y, row) => {
-      box(2.7, 0.09, 0.4, '#B98E65', 0, y, 0, shelf);
-      let x = -1.2;
-      for (let i = 0; i < 8; i++) { const w = 0.13 + ((i + row) % 3) * 0.035, h = 0.42 + ((i * 5 + row) % 4) * 0.07; box(w, h, 0.28, books[(i + row * 3) % books.length], x + w / 2, y + 0.045 + h / 2, 0, shelf); x += w + 0.035; }
-    });
+    decor.clockH = hand(0.25, 0.055); decor.clockM = hand(0.36, 0.035);
+    box(5.5, 2.75, 0.12, '#1B1D20', 0, 2.4, -9.9, scene);
+    const cv = document.createElement('canvas'); cv.width = 768; cv.height = 372;
+    const tx = new T.CanvasTexture(cv); tx.colorSpace = T.SRGBColorSpace; tx.anisotropy = 4;
+    const scr = new T.Mesh(new T.PlaneGeometry(5.3, 2.57), new T.MeshBasicMaterial({ map: tx })); scr.position.set(0, 2.4, -9.83); scene.add(scr);
+    decor.board = { cv, tx, counts: [0, 0, 0] };
+    drawBoard(); decor.redraw.push(drawBoard);
 
     buildLounge();
-    plant(-8.7, -5.2, 1.15); plant(8.7, -5.2, 1); plant(-8.7, 5.9, 0.9); plant(8.8, 6.1, 1.05); plant(-2.6, -5.3, 0.75);
+    buildMeeting();
+    buildManager();
+    buildServers();
+    buildReception();
+    buildWork();
+
+    [[-14.2, -2.4, 1.1], [-7.2, -9.2, 1.2], [7.7, -9.2, 1], [-14.2, 9.1, 1.15], [14.2, 9.1, 1.1], [14.2, 4.6, 0.9], [-7.4, 9.2, 0.85], [9.4, 4.9, 0.8]].forEach(([x, z, sc]) => plant(x, z, sc));
+    if (document.fonts && document.fonts.load) document.fonts.load('800 82px Cairo', 'المكتب').then(() => decor.redraw.forEach((f) => f())).catch(() => {});
+  }
+
+  function drawBoard() {
+    const b = decor.board; if (!b) return;
+    const g = b.cv.getContext('2d'), w = b.cv.width, h = b.cv.height;
+    g.fillStyle = '#12161C'; g.fillRect(0, 0, w, h);
+    g.direction = 'rtl'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#E8ECF2'; g.font = '800 46px Cairo, sans-serif'; g.fillText('غرفة العمليات', w / 2, 56);
+    const ar = (n) => String(n).replace(/\d/g, (d) => '٠١٢٣٤٥٦٧٨٩'[d]);
+    [['يشتغلون', '#5B9BFF'], ['ينتظرونك', '#F5A524'], ['بالاستراحة', '#4CC38A']].forEach(([label, color], i) => {
+      const x = w - 140 - i * 244;
+      g.fillStyle = '#1D232D'; g.beginPath(); g.roundRect(x - 106, 110, 212, 222, 22); g.fill();
+      g.fillStyle = color; g.font = '800 112px Cairo, sans-serif'; g.fillText(ar(b.counts[i]), x, 198);
+      g.fillStyle = '#C3CAD5'; g.font = '700 32px Cairo, sans-serif'; g.fillText(label, x, 292);
+    });
+    b.tx.needsUpdate = true;
   }
 
   function plant(x, z, s) {
@@ -139,23 +187,112 @@
     });
   }
 
+  function buildMeeting() {
+    carpet(-11.4, -6.9, 6.7, 5.5, '#C9D3E4');
+    glass(-7.9, -10, -7.9, -3.9); glass(-15, -3.9, -10.9, -3.9); glass(-9.2, -3.9, -7.9, -3.9);
+    textPlane('غرفة الاجتماعات', 2.9, 0.56, -12.9, 2.75, -3.85);
+    slab(4.2, 0.12, 1.7, 0.8, '#8E6845', -11.4, 0.98, -6.9, scene);
+    [-12.6, -10.2].forEach((x) => cyl(0.14, 0.3, 0.94, '#3A4044', x, 0.47, -6.9, scene));
+    [-12.7, -11.4, -10.1].forEach((x) => { officeChair(x, -8.25, 0, '#3567CF'); officeChair(x, -5.55, Math.PI, '#3567CF'); });
+    [-12.5, -11, -10].forEach((x, i) => box(0.42, 0.025, 0.3, i % 2 ? '#F7F5EF' : '#2F3A3E', x, 1.055, -6.9 + (i - 1) * 0.3, scene));
+    // سبورة بيها مخطط
+    const wb = new T.Mesh(new T.PlaneGeometry(2.8, 1.6), new T.MeshBasicMaterial({ map: texture(512, 292, (g, w, h) => {
+      g.fillStyle = '#FDFDFB'; g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#2D5FC8'; g.lineWidth = 6; g.beginPath(); g.moveTo(40, 230); g.lineTo(140, 170); g.lineTo(230, 195); g.lineTo(350, 90); g.lineTo(470, 55); g.stroke();
+      ['#D97706', '#1F9450', '#6B4FC8'].forEach((c, i) => { g.strokeStyle = c; g.strokeRect(46 + i * 150, 30, 100, 42); });
+    }) }));
+    wb.position.set(-14.93, 2.6, -6.9); wb.rotation.y = Math.PI / 2; scene.add(wb);
+    box(0.06, 1.75, 2.95, '#9AA3A8', -14.98, 2.6, -6.9, scene);
+  }
+
+  function buildManager() {
+    carpet(11.9, -7, 5.7, 5.3, '#E2CDB4');
+    glass(8.8, -10, 8.8, -4.2); glass(8.8, -4.2, 11, -4.2); glass(12.8, -4.2, 15, -4.2);
+    textPlane('مكتب المدير', 2.1, 0.52, 13.9, 2.75, -4.15);
+    slab(2.9, 0.14, 1.3, 0.14, '#7A5638', 12, 1.04, -6.9, scene);
+    box(2.6, 0.82, 0.08, '#664629', 12, 0.56, -6.35, scene);
+    [-1.3, 1.3].forEach((dx) => box(0.1, 0.98, 1.1, '#664629', 12 + dx, 0.49, -6.9, scene));
+    officeChair(12, -8.15, 0, '#2A2E33');
+    const mon = new T.Group(); mon.position.set(12.7, 1.11, -7); mon.rotation.y = -0.7; scene.add(mon);
+    box(0.95, 0.6, 0.06, '#24282C', 0, 0.5, 0, mon); box(0.07, 0.24, 0.06, '#3A4044', 0, 0.12, 0, mon);
+    textPlane('المدير', 0.95, 0.3, 11.5, 1.27, -6.3, scene, { bg: '#C99D72', fg: '#2A1D10' });
+    officeChair(11.2, -5.2, Math.PI + 0.25, '#B4533C'); officeChair(12.9, -5.2, Math.PI - 0.25, '#B4533C');
+    // خزانة وكؤوس
+    box(0.6, 1.2, 2.4, '#8E6845', 14.55, 0.6, -8.4, scene);
+    [-9.1, -8.4, -7.7].forEach((z, i) => { cyl(0.05, 0.09, 0.14, '#D9A62E', 14.5, 1.28, z, scene); cyl(0.14 - i * 0.015, 0.05, 0.22, '#E8B93A', 14.5, 1.46, z, scene); });
+  }
+
+  function buildServers() {
+    carpet(12.6, 0.2, 4.4, 6, '#AEB8BF');
+    glass(10.4, -2.8, 10.4, 0.4); glass(10.4, 2.2, 10.4, 3.2); glass(10.4, 3.2, 15, 3.2); glass(10.4, -2.8, 15, -2.8);
+    textPlane('السيرفرات', 1.9, 0.5, 12.7, 2.74, 3.26);
+    const led = new T.SphereGeometry(0.036, 8, 6), colors = ['#37E27E', '#5B9BFF', '#37E27E', '#F5A524'];
+    [-1.7, 0, 1.7].forEach((z, r) => {
+      box(0.95, 2.05, 1.25, '#23272D', 13.6, 1.03, z, scene);
+      for (let u = 0; u < 7; u++) {
+        box(0.04, 0.19, 1.07, '#343B44', 13.11, 0.3 + u * 0.25, z, scene);
+        for (let k = 0; k < 3; k++) {
+          const m = new T.MeshBasicMaterial({ color: colors[(u + k + r) % colors.length] });
+          const d = new T.Mesh(led, m); d.position.set(13.08, 0.3 + u * 0.25, z - 0.4 + k * 0.13); scene.add(d);
+          decor.leds.push({ mesh: d, seed: u * 1.7 + k * 3.1 + r * 5.3 });
+        }
+      }
+    });
+  }
+
+  function buildReception() {
+    carpet(1.2, 8.2, 7.4, 3.1, '#D8C3C0');
+    slab(3.8, 1.05, 0.85, 0.35, '#0F6A66', 1.2, 0.54, 8.1, scene);
+    slab(4.05, 0.1, 1.05, 0.4, '#F0E6D4', 1.2, 1.12, 8.1, scene);
+    textPlane('الاستقبال', 1.9, 0.52, 1.2, 0.62, 8.54, scene, { bg: '#FBF6EC', fg: '#0B5450' });
+    officeChair(1.2, 7.15, 0, '#2F3A3E');
+    box(0.7, 0.44, 0.05, '#24282C', 0.3, 1.4, 8, scene); cyl(0.12, 0.09, 0.22, '#C0661C', 2.5, 1.28, 8.15, scene);
+    // كراسي انتظار
+    [6.3, 7.4, 8.5].forEach((x) => { slab(0.9, 0.34, 0.85, 0.18, '#C97B5A', x, 0.34, 8.7, scene); box(0.9, 0.62, 0.18, '#B96A4B', x, 0.8, 9.1, scene); });
+    cyl(0.42, 0.42, 0.07, '#C99D72', 5.1, 0.55, 8.6, scene); cyl(0.07, 0.12, 0.52, '#8E6845', 5.1, 0.27, 8.6, scene);
+  }
+
+  function buildWork() {
+    carpet(2.1, 1.1, 13.4, 10.2, '#E7DFD0');
+    // طابعة وبراد ماي
+    box(1.15, 0.85, 0.85, '#D9DCE0', 12.7, 0.43, 6.5, scene); box(1, 0.3, 0.75, '#4A5258', 12.7, 1, 6.5, scene); box(0.6, 0.03, 0.45, '#FFFFFF', 12.7, 1.17, 6.55, scene);
+    box(0.62, 1.1, 0.62, '#ECEFF1', 14.1, 0.55, 6.6, scene);
+    mesh(new T.CylinderGeometry(0.27, 0.27, 0.65, 20), mat('#8FCBEA', { transparent: true, opacity: 0.75 }), 14.1, 1.44, 6.6, scene);
+    // لمبات معلگة فوك المكاتب
+    [-1.6, 2.4, 6.4].forEach((x) => {
+      cyl(0.012, 0.012, 1.5, '#3A4044', x, 5.0, -4.6, scene).castShadow = false;
+      mesh(new T.CylinderGeometry(0.12, 0.45, 0.34, 20, 1, true), mat('#2F3A3E', { side: T.DoubleSide }), x, 4.15, -4.6, scene).castShadow = false;
+      ball(0.13, '#FFF2CC', x, 4.04, -4.6, scene).material = mat('#FFF2CC', { emissive: '#FFD98A', emissiveIntensity: 0.9 });
+    });
+  }
+
   function buildLounge() {
-    const rug = cyl(2.9, 2.9, 0.03, '#CFE0D6', -5.8, 0.02, -1.2, scene); rug.castShadow = false;
-    const inner = cyl(2.4, 2.4, 0.032, '#E4EEE8', -5.8, 0.024, -1.2, scene); inner.castShadow = false;
+    const lounge = new T.Group(); lounge.position.set(LX, 0, LZ); scene.add(lounge);
+    textPlane('الاستراحة', 1.9, 0.52, -14.93, 3.5, -0.4).rotation.y = Math.PI / 2;
+    // رف كتب
+    const shelf = new T.Group(); shelf.position.set(-14.75, 2.5, 6.2); shelf.rotation.y = Math.PI / 2; scene.add(shelf);
+    const books = ['#3567CF', '#E08A1E', '#28A05C', '#14807A', '#7A7A74', '#B4533C', '#6B4FC8'];
+    [0, -0.95].forEach((y, row) => {
+      box(2.7, 0.09, 0.4, '#B98E65', 0, y, 0, shelf);
+      let x = -1.2;
+      for (let i = 0; i < 8; i++) { const w = 0.13 + ((i + row) % 3) * 0.035, h = 0.42 + ((i * 5 + row) % 4) * 0.07; box(w, h, 0.28, books[(i + row * 3) % books.length], x + w / 2, y + 0.045 + h / 2, 0, shelf); x += w + 0.035; }
+    });
+    const rug = cyl(2.9, 2.9, 0.03, '#CFE0D6', -5.8, 0.02, -1.2, lounge); rug.castShadow = false;
+    const inner = cyl(2.4, 2.4, 0.032, '#E4EEE8', -5.8, 0.024, -1.2, lounge); inner.castShadow = false;
     // القنفة
-    const s = new T.Group(); s.position.set(-6.1, 0, -4.9); scene.add(s);
+    const s = new T.Group(); s.position.set(-6.1, 0, -4.9); lounge.add(s);
     slab(3.5, 0.34, 1.25, 0.2, '#6F897C', 0, 0.3, 0.05, s);
     [-0.8, 0.8].forEach((x) => slab(1.52, 0.16, 0.95, 0.14, '#94AD9F', x, 0.54, 0.18, s));
     box(3.5, 0.95, 0.3, '#7F988C', 0, 0.9, -0.55, s);
     [-1.83, 1.83].forEach((x) => slab(0.3, 0.62, 1.3, 0.12, '#6F897C', x, 0.52, 0.05, s));
     [[-1.7, -0.45], [1.7, -0.45], [-1.7, 0.55], [1.7, 0.55]].forEach(([x, z]) => cyl(0.06, 0.05, 0.14, '#4A3426', x, 0.07, z, s));
     // طاولة صغيرة
-    cyl(0.75, 0.75, 0.09, '#C99D72', -6, 0.5, -2.4, scene);
-    cyl(0.1, 0.16, 0.45, '#8E6845', -6, 0.23, -2.4, scene);
-    cyl(0.1, 0.08, 0.17, '#FFFFFF', -5.75, 0.63, -2.25, scene);
-    box(0.46, 0.06, 0.34, '#2D5FC8', -6.25, 0.58, -2.5, scene).rotation.y = 0.4;
+    cyl(0.75, 0.75, 0.09, '#C99D72', -6, 0.5, -2.4, lounge);
+    cyl(0.1, 0.16, 0.45, '#8E6845', -6, 0.23, -2.4, lounge);
+    cyl(0.1, 0.08, 0.17, '#FFFFFF', -5.75, 0.63, -2.25, lounge);
+    box(0.46, 0.06, 0.34, '#2D5FC8', -6.25, 0.58, -2.5, lounge).rotation.y = 0.4;
     // ركن القهوة
-    const c = new T.Group(); c.position.set(-8.85, 0, -2.7); c.rotation.y = Math.PI / 2; scene.add(c);
+    const c = new T.Group(); c.position.set(-8.85, 0, -2.7); c.rotation.y = Math.PI / 2; lounge.add(c);
     box(1.7, 0.95, 0.8, '#B98E65', 0, 0.48, 0, c);
     box(1.8, 0.09, 0.9, '#DDB68C', 0, 1, 0, c);
     box(0.62, 0.7, 0.5, '#2F3A3E', -0.35, 1.4, -0.1, c);
@@ -167,18 +304,18 @@
       puff.position.set(-0.35, 1.3, 0.22); c.add(puff); decor.steam.push(puff);
     }
     // لمبة أرضية
-    cyl(0.28, 0.32, 0.07, '#24262A', -8.2, 0.04, -5.2, scene);
-    cyl(0.035, 0.035, 2.2, '#24262A', -8.2, 1.14, -5.2, scene);
-    mesh(new T.CylinderGeometry(0.28, 0.45, 0.46, 20, 1, true), mat('#F6E2B8', { emissive: '#F0C976', emissiveIntensity: 0.25, side: T.DoubleSide }), -8.2, 2.35, -5.2, scene).castShadow = false;
-    const glow = new T.PointLight('#FFD79A', 2.6, 5, 2); glow.position.set(-8.1, 2.2, -4.9); scene.add(glow);
+    cyl(0.28, 0.32, 0.07, '#24262A', -8.2, 0.04, -5.2, lounge);
+    cyl(0.035, 0.035, 2.2, '#24262A', -8.2, 1.14, -5.2, lounge);
+    mesh(new T.CylinderGeometry(0.28, 0.45, 0.46, 20, 1, true), mat('#F6E2B8', { emissive: '#F0C976', emissiveIntensity: 0.25, side: T.DoubleSide }), -8.2, 2.35, -5.2, lounge).castShadow = false;
+    const glow = new T.PointLight('#FFD79A', 2.6, 5, 2); glow.position.set(-8.1, 2.2, -4.9); lounge.add(glow);
   }
 
   // ---------- المكاتب ----------
   function deskSlot(i, n) {
     const cols = n <= 4 ? 2 : n <= 9 ? 3 : 4, rows = Math.max(1, Math.ceil(n / cols));
     const row = Math.floor(i / cols), col = i % cols;
-    const colW = 9.4 / cols, rowH = 7.8 / Math.max(1, rows - 1);
-    return { x: 9 - colW * col - colW / 2, z: (rows === 1 ? -0.8 : -2.3) + row * Math.min(rowH, 4), scale: Math.min(1, colW / 3.1) };
+    const colW = 12.4 / cols, gap = Math.min(4.2, 7.6 / Math.max(1, rows - 1));
+    return { x: 8.4 - colW * col - colW / 2, z: (rows === 1 ? 0.4 : -1.8) + row * gap, scale: Math.min(1.08, colW / 3.1) };
   }
   function makeDesk(color) {
     const g = new T.Group();
@@ -325,6 +462,8 @@
       p.label.className = 'o3-label ps-' + a.status;
     });
     for (const id of [...people.keys()]) if (!seen.has(id)) remove(id);
+    const counts = [list.filter((a) => a.status === 'running' || a.status === 'chat').length, list.filter((a) => a.status === 'waiting' || a.status === 'error').length, list.filter((a) => a.status === 'idle').length];
+    if (decor.boardKey !== counts.join()) { decor.boardKey = counts.join(); decor.board.counts = counts; drawBoard(); }
   }
 
   function dispose(obj) {
@@ -432,8 +571,8 @@
     const k = dt ? Math.min(1, dt * 10) : 1;
     cam.az += (cam.taz - cam.az) * k; cam.pol += (cam.tpol - cam.pol) * k; cam.dist += (cam.tdist - cam.dist) * k;
     // الشاشة الضيقة تحتاج الكاميرا أبعد حتى تبين الغرفة كلها
-    const fit = Math.max(1, 1.85 / camera.aspect);
-    const r = cam.dist * fit, tx = -0.2, ty = 0.9, tz = -0.2;
+    const fit = Math.max(1, 1.62 / camera.aspect);
+    const r = cam.dist * fit, tx = 0.9, ty = 0.4, tz = 0.2;
     camera.position.set(tx + r * Math.sin(cam.pol) * Math.sin(cam.az), ty + r * Math.cos(cam.pol), tz + r * Math.sin(cam.pol) * Math.cos(cam.az));
     camera.lookAt(tx, ty, tz);
     camera.updateMatrixWorld();
@@ -449,6 +588,7 @@
     decor.clockM.rotation.z = -(min / 60) * Math.PI * 2;
     decor.clockH.rotation.z = -(((now.getHours() % 12) + min / 60) / 12) * Math.PI * 2;
     decor.steam.forEach((s, i) => { const f = (t * 0.45 + i / decor.steam.length) % 1; s.position.y = 1.28 + f * 0.75; s.position.x = -0.35 + Math.sin(f * 7 + i) * 0.05; s.scale.setScalar(0.6 + f); s.material.opacity = Math.sin(f * Math.PI) * 0.4; });
+    decor.leds.forEach((l) => (l.mesh.visible = Math.sin(t * 3 + l.seed * 2.3) > -0.55));
     for (const p of people.values()) pose(p, t, dt);
     for (const d of desks.values()) if (d.screen) d.screenMat.emissiveIntensity = d.screen === 'running' || d.screen === 'chat' ? 0.7 + Math.sin(t * 5) * 0.15 : 0.55 + Math.abs(Math.sin(t * 3)) * 0.5;
     placeCamera(dt);
@@ -458,7 +598,7 @@
 
   function resize() {
     if (!wrap.isConnected || !wrap.clientWidth) return;
-    const w = wrap.clientWidth, h = Math.round(Math.max(380, Math.min(660, w * 0.58)));
+    const w = wrap.clientWidth, h = Math.round(Math.max(420, Math.min(760, w * 0.64)));
     wrap.style.height = h + 'px';
     renderer.setSize(w, h, false);
     camera.aspect = w / h; camera.updateProjectionMatrix();
@@ -482,7 +622,7 @@
       if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true;
       if (!drag.moved) return;
       canvas.style.cursor = 'grabbing';
-      cam.taz = clamp(drag.az - dx * 0.006, -0.55, 1.15);
+      cam.taz = clamp(drag.az - dx * 0.006, -0.5, 1.05);
       cam.tpol = clamp(drag.pol - dy * 0.005, 0.45, 1.36);
     });
     canvas.addEventListener('pointerup', (e) => {
@@ -493,7 +633,7 @@
     });
     canvas.addEventListener('pointercancel', () => (drag = null));
     canvas.addEventListener('wheel', (e) => {
-      const next = clamp(cam.tdist * Math.exp(e.deltaY * 0.001), 8, 24);
+      const next = clamp(cam.tdist * Math.exp(e.deltaY * 0.001), 10, 38);
       if (next === cam.tdist) return; // وصلنا الحد، خلي الصفحة تنزل عادي
       e.preventDefault(); cam.tdist = next;
     }, { passive: false });
@@ -512,8 +652,8 @@
     ray = new T.Raycaster(); tmp = v();
     scene.add(new T.HemisphereLight('#FFF8EC', '#B39A7C', 1.9));
     const sun = new T.DirectionalLight('#FFEBC9', 1.7);
-    sun.position.set(5, 11, 7); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
-    Object.assign(sun.shadow.camera, { left: -13, right: 13, top: 11, bottom: -11, near: 1, far: 35 });
+    sun.position.set(7, 17, 11); sun.castShadow = true; sun.shadow.mapSize.set(3072, 3072);
+    Object.assign(sun.shadow.camera, { left: -22, right: 22, top: 17, bottom: -17, near: 1, far: 55 });
     sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03; sun.shadow.radius = 4;
     scene.add(sun);
     buildRoom();

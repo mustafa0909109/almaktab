@@ -69,12 +69,14 @@ function runClaude(opts) {
   if (opts.mcpConfig) args.push('--strict-mcp-config', '--mcp-config', opts.mcpConfig);
   if (opts.addDirs && opts.addDirs.length) args.push('--add-dir', ...opts.addDirs);
   if (opts.resume) args.push('--resume', opts.resume);
+  const noEdit = opts.readOnly ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] : [];
   if (opts.bypassOnce || !opts.safe) {
     args.push('--permission-mode', 'bypassPermissions');
+    if (noEdit.length) args.push('--disallowedTools', ...noEdit, 'Bash(git push:*)');
   } else {
     args.push('--permission-mode', 'acceptEdits');
     args.push('--allowedTools', 'Bash', 'WebFetch', 'WebSearch', 'TodoWrite', 'Task');
-    const dis = DANGER.slice();
+    const dis = [...DANGER, ...noEdit];
     if (!opts.allowPush) dis.push('Bash(git push:*)');
     args.push('--disallowedTools', ...dis);
   }

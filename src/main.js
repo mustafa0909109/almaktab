@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { execFile } = require('child_process');
 const { resolveClaude, runClaude, killTree, claudeVersion, claudeProbe, describeTool } = require('./claude');
+const R = require('./review');
 const { safeStorage } = require('electron');
 
 const WAIT_MARK = '[ينتظر_ردك]';
@@ -44,7 +45,7 @@ function load() {
   state.updateWhenIdle = false;
   for (const t of state.tasks) {
     if (t.status === 'running') {
-      t.status = 'queued'; t.queuedAt = Date.now(); t.pendingMessage = t.sessionId ? 'انقطع شغلك لأن التطبيق رجع اشتغل. كمّل من وين ما وكفت.' : null;
+      t.status = 'queued'; t.queuedAt = Date.now(); t.pendingMessage = R.sessionOf(t) ? 'انقطع شغلك لأن التطبيق رجع اشتغل. كمّل من وين ما وكفت.' : null;
       t.resumed = true;
     }
   }
@@ -299,44 +300,64 @@ function schedule() {
   const max = Math.max(1, Number(state.settings.maxConcurrent) || 1);
   for (const t of state.tasks.filter((x) => x.status === 'queued').sort((a, b) => a.queuedAt - b.queuedAt)) {
     if (runningCount() >= max) break;
-    const busy = state.tasks.some((x) => x.status === 'running' && x.agentId === t.agentId);
+    if (procs.has('t:' + t.id)) continue; // العملية السابقة بعدها دتسكر
+    const busy = state.tasks.some((x) => x.status === 'running' && R.activeAgentId(x) === R.activeAgentId(t));
     if (busy) continue;
     start(t, t.pendingMessage || null, t.pendingBypass);
   }
 }
 
 async function start(t, message, bypassOnce) {
-  const ag = agentById(t.agentId);
+  const reviewing = R.isReviewing(t);
+  const ag = agentById(R.activeAgentId(t));
+  if (reviewing && (!ag || t.reviewerId === t.agentId)) {
+    t.status = 'waiting'; t.waitReason = 'review'; t.result = (ag ? 'المراجع هو نفسه المنفذ' : 'المراجع انحذف') + '، فالشغل ما انراجع.\n\n' + t.review.work;
+    event(`"${t.title}" ينتظرك: ماكو مراجع`, t.agentId); notify('المكتب', 'تاسك ما انراجع: ' + t.title); return changed();
+  }
   if (!ag) { t.status = 'error'; t.error = 'الـ agent انحذف'; return changed(); }
   const exe = resolveClaude(state.settings.claudePath);
   if (!exe) { t.status = 'error'; t.error = 'ما لگيت Claude Code. افتح الإعدادات وحدد مكانه.'; return changed(); }
   t.status = 'running'; t.error = null; t.startedAt = t.startedAt || now(); t.pendingMessage = null; t.pendingBypass = false; t.waitReason = null; t.denials = [];
   changed();
   let wsInfo;
-  const wsAgent = t.workspace ? { ...ag, id: ag.id + '-' + (t.workspace.type === 'cloud' ? slug(t.workspace.repo) : 'x'), workspace: { ...ag.workspace, ...t.workspace } } : ag;
-  try { wsInfo = await prepareWorkspace(wsAgent); } catch (e) { t.status = 'error'; t.error = 'مشكلة بمكان الشغل: ' + e.message; event(`${ag.name}: ما گدر يجهز مكان الشغل`, ag.id); return changed(); }
+  const wsAgent = !reviewing && t.workspace ? { ...ag, id: ag.id + '-' + (t.workspace.type === 'cloud' ? slug(t.workspace.repo) : 'x'), workspace: { ...ag.workspace, ...t.workspace } } : ag;
+  // المراجع يشتغل بنفس فولدر المنفذ، بدون ما يجهز فولدر جديد
+  try { if (reviewing) { if (!t.cwd) throw new Error('ماكو فولدر شغل للمنفذ'); wsInfo = { cwd: t.cwd }; } else wsInfo = await prepareWorkspace(wsAgent); } catch (e) { t.status = 'error'; t.error = 'مشكلة بمكان الشغل: ' + e.message; event(`${ag.name}: ما گدر يجهز مكان الشغل`, ag.id); return changed(); }
   t.cwd = wsInfo.cwd;
-  if (!t.sessionId) { t.baseHead = await git(['rev-parse', 'HEAD'], wsInfo.cwd).then((x) => x.trim()).catch(() => null); t.touched = []; }
+  if (!reviewing && !t.sessionId) { t.baseHead = await git(['rev-parse', 'HEAD'], wsInfo.cwd).then((x) => x.trim()).catch(() => null); t.touched = []; }
   let prompt;
-  if (t.sessionId && message) { prompt = message; addLog(t, 'me', message); }
-  else if (t.sessionId) prompt = 'كمّل من وين ما وكفت.';
-  else {
+  const session = R.sessionOf(t);
+  if (reviewing) {
+    const ownerNote = message ? '\n\n[من صاحب المكتب]\n' + message : '';
+    if (message) addLog(t, 'me', message);
+    if (session) prompt = (message || 'كمّل من وين ما وكفت.') + '\n\n' + R.verdictRule();
+    else {
+      prompt = R.reviewPrompt({ t, reviewer: ag, cwd: wsInfo.cwd, owner: state.settings.ownerName || 'صاحب المكتب', waitMark: WAIT_MARK, extra: kbForAgent(ag) }) + ownerNote + filesNote(t.files);
+      event(`${ag.name} دا يراجع: ${t.title}`, ag.id);
+    }
+  } else {
+    if (t.review && t.review.phase === 'fix' && t.review.pendingNotes) addLog(t, 'tool', 'ملاحظات المراجع راحت للمنفذ');
+    else if (session && message) addLog(t, 'me', message);
+    message = R.startMessage(t, message);
+    if (session) prompt = message || 'كمّل من وين ما وكفت.';
+    else {
     prompt = instructions(ag, wsInfo) + '\n[التاسك]\n' + t.prompt + filesNote(t.files) + (t.context ? '\n\n[شغل الخطوات اللي قبلك]\n' + t.context : '');
     event(`${ag.name} بدأ: ${t.title}`, ag.id);
+    }
   }
   let gotResult = false;
   const A = authEnv(); t.usedKey = A.key ? A.key.id : null;
   const runId = logRun('task ' + t.title + (A.key ? ' [key: ' + A.key.name + ']' : ''), exe, wsInfo.cwd);
   const child = runClaude({
-    exe, cwd: wsInfo.cwd, prompt, model: modelFor(ag, A.key), resume: t.sessionId, safe: ag.safe, env: A.env,
-    allowPush: canPush(ag, wsAgent), bypassOnce, mcpConfig: ag.mcp ? null : emptyMcp(), addDirs: addDirsFor(ag), onLine: (l) => logLine(runId, l),
+    exe, cwd: wsInfo.cwd, prompt, model: modelFor(ag, A.key), resume: session, safe: ag.safe, env: A.env,
+    allowPush: !reviewing && canPush(ag, wsAgent), readOnly: reviewing, bypassOnce, mcpConfig: ag.mcp ? null : emptyMcp(), addDirs: reviewing ? [...new Set([...addDirsFor(ag), ...addDirsFor(agentById(t.agentId) || ag)])] : addDirsFor(ag), onLine: (l) => logLine(runId, l),
     onEvent: (ev) => { if (ev.type === 'result') gotResult = true; onTaskEvent(t, ev); },
     onExit: (code, stderr) => {
       logLine(runId, 'exit ' + code + (stderr ? '\nstderr: ' + stderr : ''));
       procs.delete('t:' + t.id);
       if (t.status === 'running') {
         if (t.stopped) { t.status = 'stopped'; t.stopped = false; }
-        else if (!gotResult && isLimitText(stderr) && handleLimit(stderr, t.usedKey ? { id: t.usedKey } : null) && (t.limitRetry = (t.limitRetry || 0) + 1) <= 4) { t.status = 'queued'; t.queuedAt = now(); t.pendingMessage = t.sessionId ? 'كمّل من وين ما وكفت.' : null; }
+        else if (!gotResult && isLimitText(stderr) && handleLimit(stderr, t.usedKey ? { id: t.usedKey } : null) && (t.limitRetry = (t.limitRetry || 0) + 1) <= 4) { t.status = 'queued'; t.queuedAt = now(); t.pendingMessage = R.sessionOf(t) ? 'كمّل من وين ما وكفت.' : null; }
         else if (!gotResult) { t.status = 'error'; t.error = (stderr || 'وكف بدون سبب واضح').trim().slice(-600); event(`${ag.name}: صار خطأ بـ "${t.title}"`, ag.id); notify(ag.name, 'صار خطأ: ' + t.title); }
       }
       t.stopped = false;
@@ -366,9 +387,11 @@ function addUsage(u) {
 }
 
 function onTaskEvent(t, ev) {
-  const ag = agentById(t.agentId);
+  const reviewing = R.isReviewing(t);
+  const ag = agentById(R.activeAgentId(t)) || { id: null, name: 'agent محذوف', chat: { messages: [] } };
   if (ev.type === 'system' && ev.subtype === 'init') {
-    t.sessionId = ev.session_id || t.sessionId; if (ev.model) t.model = ev.model;
+    R.setSession(t, ev.session_id); if (ev.model) t.model = ev.model;
+    if (!reviewing) R.delivered(t);
   } else if (ev.type === 'assistant' && ev.message && Array.isArray(ev.message.content)) {
     for (const c of ev.message.content) {
       if (c.type === 'text' && c.text.trim()) addLog(t, 'text', c.text.trim());
@@ -383,12 +406,12 @@ function onTaskEvent(t, ev) {
       }
     }
   } else if (ev.type === 'result') {
-    t.sessionId = ev.session_id || t.sessionId;
+    R.setSession(t, ev.session_id);
     addUsage(ev.usage);
     let res = String(ev.result || '').trim();
     checkLogin(res, ev.is_error);
     if (isLimitText(res) && handleLimit(res, t.usedKey ? { id: t.usedKey } : null)) {
-      t.status = 'queued'; t.queuedAt = now(); t.pendingMessage = t.sessionId ? 'كمّل من وين ما وكفت.' : null; t.limitRetry = (t.limitRetry || 0) + 1;
+      t.status = 'queued'; t.queuedAt = now(); t.pendingMessage = R.sessionOf(t) ? 'كمّل من وين ما وكفت.' : null; t.limitRetry = (t.limitRetry || 0) + 1;
       addLog(t, 'tool', 'وصل حد الاستخدام، رجع يكمل على مفتاح API');
       if (t.limitRetry > 4) { t.status = 'error'; t.error = res; }
       changed(); return;
@@ -405,11 +428,21 @@ function onTaskEvent(t, ev) {
     } else if (res.includes(WAIT_MARK)) {
       t.status = 'waiting'; t.waitReason = 'question'; t.result = res.replace(WAIT_MARK, '').trim();
       event(`${ag.name} يسألك بـ "${t.title}"`, ag.id); notify(ag.name, 'عنده سؤال إلك');
+    } else if (reviewing) {
+      res = extractLearn(res, ag.id);
+      onReview(t, ag, res);
+    } else if (t.reviewerId) {
+      res = extractLearn(res, t.agentId);
+      // طلب تحديث المكتب يتأجل لحد ما يوافق المراجع
+      const mk = SELF_MARK_RE.exec(res);
+      if (mk) res = res.replace(SELF_MARK_RE, '').trim();
+      R.workDone(t, res);
+      if (mk) t.review.mark = mk[0].trim();
+      event(`${ag.name} خلص التنفيذ، والمراجعة بالدور: ${t.title}`, ag.id);
     } else {
       res = extractLearn(res, t.agentId);
       res = extractSelfDev(res, t.agentId);
-      t.status = 'done'; t.result = res; t.doneAt = now();
-      if (t.todos) t.todos = t.todos.map((x) => ({ ...x, status: 'completed' }));
+      markDone(t, res);
       event(`${ag.name} خلص: ${t.title}`, ag.id); notify(ag.name, 'خلص: ' + t.title);
     }
     if (res) addLog(t, 'result', res.replace(WAIT_MARK, '').trim());
@@ -420,9 +453,32 @@ function onTaskEvent(t, ev) {
 
 function stopTask(t) {
   const c = procs.get('t:' + t.id);
-  if (c) { t.stopped = true; killTree(c); }
-  else if (t.status === 'queued') { t.status = 'new'; }
+  if (t.status === 'queued') t.status = 'new';
+  else if (c) { t.stopped = true; killTree(c); }
   changed();
+}
+
+function markDone(t, res) {
+  t.status = 'done'; t.result = res; t.doneAt = now();
+  if (t.todos) t.todos = t.todos.map((x) => ({ ...x, status: 'completed' }));
+}
+function releaseMark(t) {
+  if (t.review && t.review.mark) { extractSelfDev(t.review.mark, t.agentId); t.review.mark = null; }
+}
+function onReview(t, reviewer, res) {
+  const out = R.reviewDone(t, res);
+  const notes = R.parseVerdict(res).notes;
+  if (out === 'done') {
+    markDone(t, t.review.work + '\n\n— مراجعة ' + reviewer.name + ': موافق' + (notes ? '\n' + notes : ''));
+    releaseMark(t);
+    event(`${reviewer.name} وافق على: ${t.title}`, reviewer.id); notify('المكتب', 'خلص وانراجع: ' + t.title);
+  } else if (out === 'fix') {
+    event(`${reviewer.name} طلب تعديل (${t.review.round} من ${R.MAX_FIX}): ${t.title}`, reviewer.id);
+  } else {
+    t.status = 'waiting'; t.waitReason = 'review';
+    t.result = out === 'rounds' ? 'بقت ملاحظات بعد جولات التعديل:\n' + notes : 'المراجع ما أعطى قرار واضح:\n' + res;
+    event(`"${t.title}" ينتظر قرارك بعد المراجعة`, reviewer.id); notify('المكتب', 'ينتظر قرارك: ' + t.title);
+  }
 }
 
 function enqueue(t, message, bypass) {
@@ -638,8 +694,8 @@ async function warmChat(ag) {
 
 async function sendChat(ag, text, queued, files) {
   const fullText = text + filesNote(files);
-  const waiting = state.tasks.find((t) => t.agentId === ag.id && t.status === 'waiting' && t.sessionId);
-  if (!queued && waiting) { ag.chat.messages.push({ role: 'me', text, files, ts: now() }); waiting.replyToChat = true; enqueue(waiting, fullText, false); return; }
+  const waiting = state.tasks.find((t) => R.activeAgentId(t) === ag.id && t.status === 'waiting' && R.sessionOf(t));
+  if (!queued && waiting) { ag.chat.messages.push({ role: 'me', text, files, ts: now() }); waiting.replyToChat = true; enqueue(waiting, R.userResume(waiting, fullText), false); return; }
   if (!queued) ag.chat.messages.push({ role: 'me', text, files, ts: now() });
   if (ag.chat.running) { ag.chat.queue = (ag.chat.queue || []).concat(fullText); return changed(); }
   ag.chat.running = true; ag.chat.turnStartedAt = now(); changed();
@@ -703,18 +759,19 @@ const actions = {
     restartForUpdate();
   },
   cancelIdleUpdate: () => { state.updateWhenIdle = false; changed(); },
-  addTask: ({ title, agentId, project, run, files, workspace }) => {
+  addTask: ({ title, agentId, project, run, files, workspace, reviewerId }) => {
     const t = { id: uid(), title: title.split('\n')[0].slice(0, 120), prompt: title, agentId, project: project || '', status: 'new', createdAt: now(), log: [], files: files && files.length ? files : undefined, workspace: workspace || undefined };
+    if (reviewerId && agentId !== 'me' && reviewerId !== agentId && agentById(reviewerId)) { t.reviewerId = reviewerId; R.init(t); }
     state.tasks.push(t);
     if (run && agentId !== 'me') enqueue(t); else changed();
     return t.id;
   },
   updateTask: ({ id, patch }) => { const t = taskById(id); if (t) Object.assign(t, patch); changed(); },
-  runTask: ({ id }) => { const t = taskById(id); if (t && t.agentId !== 'me') enqueue(t); },
+  runTask: ({ id }) => { const t = taskById(id); if (t && t.agentId !== 'me') enqueue(t, R.userResume(t, null) || null); },
   stopTask: ({ id }) => { const t = taskById(id); if (t) stopTask(t); },
-  resumeTask: ({ id, message }) => { const t = taskById(id); if (t) enqueue(t, message || null, false); },
+  resumeTask: ({ id, message }) => { const t = taskById(id); if (t) enqueue(t, R.userResume(t, message || null), false); },
   allowTask: ({ id }) => { const t = taskById(id); if (t) enqueue(t, 'سمحتلك. كمّل الشغل.', true); },
-  finishTask: ({ id }) => { const t = taskById(id); if (!t) return; t.status = 'done'; t.doneAt = now(); changed(); afterTask(t); },
+  finishTask: ({ id }) => { const t = taskById(id); if (!t) return; t.status = 'done'; t.doneAt = now(); R.finish(t); releaseMark(t); changed(); afterTask(t); },
   reopenTask: ({ id }) => { const t = taskById(id); if (t) { t.status = 'new'; changed(); } },
   deleteTask: ({ id }) => { const t = taskById(id); if (t) { stopTask(t); state.tasks = state.tasks.filter((x) => x.id !== id); changed(); } },
   saveAgent: ({ agent }) => {
