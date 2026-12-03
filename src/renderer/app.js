@@ -66,112 +66,26 @@
   }
 
 
-  // ---------- المكتب (المشهد) ----------
-  const LOOKS = { 'medmax-dev': 'glasses', 'medmax-editor': 'headphones', assistant: 'bun', 'my-dev': 'cap' };
-  const LOOK_ORDER = ['glasses', 'headphones', 'bun', 'cap', 'plain', 'curly'];
-  const SHIRT = { blue: ['#2D5FC8', '#1E4FB8'], amber: ['#D97706', '#B45309'], green: ['#1F9450', '#15803D'], purple: ['#6B4FC8', '#5B3FB0'], teal: ['#0F6A66', '#0B5450'], gray: ['#2F3A3E', '#1F272A'] };
-  const HAIR = ['#2A211C', '#3B2A20', '#1A1B1E', '#4A3426'];
-  const W = 1200, H = 680;
+  // ---------- المكتب (المشهد 3D) ----------
+  function sceneAgent(a) {
+    const { task: t, status } = agentState(a);
+    let bubble = '';
+    if (status === 'running') {
+      const cur = t.todos && t.todos.find((x) => x.status === 'in_progress');
+      bubble = cur ? cur.active || cur.text : lastTool(t) || 'يشتغل…';
+      const pct = t.todos && t.todos.length ? Math.round(100 * t.todos.filter((x) => x.status === 'completed').length / t.todos.length) : null;
+      if (pct != null) bubble += ` (${ar(pct)}٪)`;
+    } else if (status === 'waiting') bubble = t.waitReason === 'permission' ? 'يحتاج موافقتك!' : 'عندي سؤال!';
+    else if (status === 'error') bubble = 'صار خطأ!';
+    else if (status === 'queued') bubble = 'بالدور…';
+    else if (status === 'chat') bubble = 'يكتبلك…';
+    return { id: a.id, name: a.name, color: a.color, avatar: a.avatar, status, bubble, title: t ? t.title : '' };
+  }
+  // إذا الحاسبة ما تدعم 3D نرجع للكروت (بدون ما نغيّر اختيارك المحفوظ)
+  function no3d() { ui.no3d = true; ui.opsMode = 'cards'; ui.forceRender = true; setTimeout(render, 0); }
   const Office = {
-    root: null, els: {}, lastPos: {},
-    mount(slot) {
-      this.els = {}; this.lastPos = {};
-      slot.innerHTML = `<div class="office" id="office"><div class="office-stage" id="office-stage">
-        <div class="o-wall"></div>
-        <div class="o-window" style="right:100px"></div><div class="o-window" style="right:380px"></div>
-        <div class="o-sign">المكتب</div>
-        <div class="o-clock"><i class="h"></i><i class="m"></i></div>
-        <div class="o-floor"></div>
-        <div class="o-beam" style="left:640px"></div><div class="o-beam" style="left:920px"></div>
-        <div class="o-skirt"></div>
-        <div class="o-rug"></div>
-        <div class="o-lounge-label">الاستراحة</div>
-        <div class="o-sofa"><i></i></div>
-        <div class="o-coffee"><i></i><b></b><s></s></div>
-        <div class="o-plant" style="left:30px;top:150px"></div>
-        <div class="o-plant" style="right:24px;top:560px"></div>
-        <div class="o-shelf"><i></i><i></i><i></i><i></i><i></i></div>
-        <div id="o-layer"></div>
-      </div></div>`;
-      this.root = slot.querySelector('#office');
-      const fit = () => { if (!this.root || !this.root.isConnected) return window.removeEventListener('resize', fit); const sc = this.root.clientWidth / W; this.root.style.height = H * sc + 'px'; this.root.querySelector('#office-stage').style.transform = `scale(${sc})`; };
-      window.addEventListener('resize', fit); requestAnimationFrame(fit); setTimeout(fit, 50);
-      this.fit = fit;
-    },
-    deskSlot(i, n) {
-      const cols = n <= 4 ? 2 : 3, row = Math.floor(i / cols), col = i % cols;
-      const areaRight = 60, areaW = 760, colW = areaW / cols;
-      const x = W - areaRight - colW * col - colW / 2; // يمين لليسار
-      const y = 300 + row * 200;
-      return { x, y, row };
-    },
-    loungeSpot(k) {
-      const spots = [{ x: 150, y: 330 }, { x: 250, y: 335 }, { x: 110, y: 470 }, { x: 290, y: 480 }, { x: 200, y: 560 }, { x: 330, y: 580 }];
-      return spots[k % spots.length];
-    },
-    personHtml(a, i) {
-      const look = LOOKS[a.id] || LOOK_ORDER[i % LOOK_ORDER.length];
-      const sh = SHIRT[a.color] || SHIRT.gray, hair = HAIR[i % HAIR.length];
-      return `<div class="p-shadow"></div><div class="p-chair" style="background:${sh[1]}"></div><div class="p-body" style="background-color:${sh[0]}"><i class="collar" style="border-top-color:${sh[1]}"></i><i class="arm l" style="background:${sh[0]}"></i><i class="arm r" style="background:${sh[0]}"></i></div>
-        <div class="p-head"><i class="hair ${look}" style="background:${look === 'cap' ? sh[1] : hair}"></i>${look === 'bun' ? `<i class="bun" style="background:${hair}"></i>` : ''}<i class="eye l"></i><i class="eye r"></i><i class="mouth"></i>${look === 'glasses' || look === 'bun' ? '<i class="glasses"></i>' : ''}${look === 'headphones' ? '<i class="phones"></i>' : ''}${look === 'cap' ? `<i class="visor" style="background:${sh[1]}"></i>` : ''}</div>
-        <div class="p-legs"><i></i><i></i></div>`;
-    },
-    update() {
-      if (!this.root || !this.root.isConnected) return;
-      const layer = this.root.querySelector('#o-layer');
-      const n = S.agents.length; let lounge = 0;
-      const seen = new Set();
-      S.agents.forEach((a, i) => {
-        seen.add(a.id);
-        let e = this.els[a.id];
-        if (!e) {
-          const desk = document.createElement('button'); desk.className = 'o-desk'; desk.dataset.go = 'agent:' + a.id;
-          const person = document.createElement('div'); person.className = 'o-person';
-          person.dataset.go = 'agent:' + a.id;
-          layer.appendChild(desk); layer.appendChild(person);
-          e = this.els[a.id] = { desk, person, key: '' };
-        }
-        const { task: t, status } = agentState(a);
-        const slot = this.deskSlot(i, n);
-        e.desk.style.left = slot.x - 110 + 'px'; e.desk.style.top = slot.y + 'px';
-        e.desk.setAttribute('aria-label', a.name);
-        const sh = SHIRT[a.color] || SHIRT.gray;
-        const screen = status === 'running' || status === 'chat' ? 'on' : status === 'waiting' ? 'wait' : status === 'error' ? 'err' : '';
-        e.desk.innerHTML = `<div class="d-shadow"></div><div class="d-leg l"></div><div class="d-leg r"></div><div class="d-front"></div><div class="d-top"></div>
-          <div class="d-laptop ${screen}"><i></i></div><div class="d-mug"></div>
-          <div class="d-plate">${a.avatar ? `<img src="${esc(a.avatar)}" alt="">` : ''}<span>${esc(a.name)}</span></div>`;
-        const atDesk = status !== 'idle';
-        const pos = atDesk ? { x: slot.x, y: slot.y - 34 } : this.loungeSpot(lounge++);
-        const posKey = pos.x + ',' + pos.y;
-        const prev = this.lastPos[a.id];
-        if (e.key !== a.id + i + a.color) { e.person.innerHTML = `<div class="p-wrap">${this.personHtml(a, i)}</div><div class="p-bubble"></div>`; e.key = a.id + i + a.color; }
-        if (prev !== posKey) {
-          if (prev) { e.person.classList.add('walking'); clearTimeout(e.walkT); e.walkT = setTimeout(() => e.person.classList.remove('walking'), 2600); }
-          const [px] = (prev || posKey).split(',').map(Number);
-          e.person.classList.toggle('face-left', pos.x < px);
-          this.lastPos[a.id] = posKey;
-        }
-        e.person.style.transform = `translate(${pos.x - 40}px, ${pos.y - 60}px)`;
-        e.person.style.zIndex = atDesk ? 2 + slot.row * 10 : 1000 + Math.round(pos.y);
-        e.desk.style.zIndex = 3 + slot.row * 10;
-        e.person.className = 'o-person ps-' + status + (atDesk ? ' seated' : ' standing') + (e.person.classList.contains('walking') ? ' walking' : '') + (e.person.classList.contains('face-left') ? ' face-left' : '');
-        let bubble = '';
-        if (status === 'running') {
-          const cur = t.todos && t.todos.find((x) => x.status === 'in_progress');
-          bubble = cur ? cur.active || cur.text : lastTool(t) || 'يشتغل…';
-          const pct = t.todos && t.todos.length ? Math.round(100 * t.todos.filter((x) => x.status === 'completed').length / t.todos.length) : null;
-          if (pct != null) bubble += ` · ${ar(pct)}٪`;
-        } else if (status === 'waiting') bubble = t.waitReason === 'permission' ? 'يحتاج موافقتك!' : 'عندي سؤال!';
-        else if (status === 'error') bubble = 'صار خطأ!';
-        else if (status === 'queued') bubble = 'بالدور…';
-        else if (status === 'chat') bubble = 'يكتبلك…';
-        const b = e.person.querySelector('.p-bubble');
-        b.textContent = bubble; b.style.display = bubble ? '' : 'none';
-        e.person.title = a.name + (t ? ' — ' + t.title : '');
-      });
-      for (const id of Object.keys(this.els)) if (!seen.has(id)) { this.els[id].desk.remove(); this.els[id].person.remove(); delete this.els[id]; }
-      if (this.fit) this.fit();
-    }
+    mount(slot) { if (!window.Office3D || !window.Office3D.mount(slot, no3d)) no3d(); },
+    update() { if (window.Office3D) window.Office3D.update(S.agents.map(sceneAgent)); }
   };
 
   // ---------- الرسم ----------
@@ -288,7 +202,8 @@
     const banner = !S.exeFound ? `<div class="banner"><span>ما لگيت Claude Code على هاي الحاسبة. لازم يكون منصّب وانت داخل بحسابك.</span><button class="btn sm" data-go="settings">الإعدادات</button></div>` : '';
     const mode = ui.opsMode === 'cards' ? 'cards' : 'scene';
     const keyBanner = S.authNow ? `<div class="banner"><span>${S.authNow.mode === 'auto' ? 'اشتراك Claude وصل حده، فهسه الشغل يمشي على' : 'الشغل يمشي على'} مفتاح API "${esc(S.authNow.key)}".</span>${S.authNow.mode === 'auto' ? '<button class="btn sm" data-act="backToSub">رجّع للاشتراك</button>' : ''}</div>` : '';
-    return `${banner}${loginBanner()}${keyBanner}${selfDevBanner()}
+    const no3dBanner = ui.no3d ? '<div class="banner"><span>ما گدرت أشغّل المشهد 3D على هاي الحاسبة، فعرضتلك الكروت.</span></div>' : '';
+    return `${banner}${loginBanner()}${keyBanner}${no3dBanner}${selfDevBanner()}
     <header class="head">
       <div><h1>غرفة العمليات</h1><div class="sub">${parts.join(' · ') || 'الكل فاضي هسه'}</div></div>
       <div class="row">
