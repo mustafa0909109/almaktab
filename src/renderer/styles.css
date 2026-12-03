@@ -418,3 +418,27 @@ html[data-theme="dark"] .bigav .cam{background:#33363C;color:#ECECE8;border-colo
 .code-copy:hover{background:#41454C}
 .code-copy.done{background:#1F6F54;color:#fff}
 .bubble .codewrap pre.code{margin:0;border-radius:0}
+
+/* ---------- قاعدة المعرفة ---------- */
+.kb-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
+.kb-card{padding:16px;display:flex;flex-direction:column;gap:10px;cursor:pointer;transition:border-color .15s,box-shadow .15s}
+.kb-card:hover,.kb-card:focus-visible{border-color:var(--accent);box-shadow:0 4px 14px -8px rgba(20,20,18,.25)}
+.kb-card.pinned{border-color:var(--amber-line)}
+.kb-t{font-size:15.5px;font-weight:800;display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kb-pin{font-size:11px;background:var(--amber-bg);color:var(--amber);border-radius:6px;padding:1px 6px;flex:none}
+.kb-body{font-size:13.5px;font-weight:600;color:var(--ink2);line-height:1.75;white-space:pre-wrap;word-break:break-word}
+.kb-body.clamp{display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}
+.kb-tag{font-size:11.5px;font-weight:700;color:var(--accent);background:var(--accent-bg);border-radius:99px;padding:2px 8px}
+.kb-scope{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:700;color:var(--ink2);background:var(--seg);border-radius:99px;padding:2px 8px 2px 4px}
+.kb-scope .av{width:18px;height:18px;font-size:8px}
+.kb-search{flex:1;min-width:240px;display:flex;align-items:center;gap:8px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:0 12px;color:var(--muted)}
+.kb-search input{flex:1;border:0;outline:none;background:none;height:44px;font-size:15px;font-weight:600;color:var(--ink)}
+.kb-sugg{padding:14px 18px;display:flex;flex-direction:column;gap:10px;border-color:var(--amber-line);background:var(--surface)}
+.kb-sg{display:flex;align-items:flex-start;gap:10px;border-top:1px solid var(--line2);padding-top:10px}
+.kb-sg .av{width:30px;height:30px;font-size:11px}
+.kb-ref{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line2);padding-top:8px}
+.kb-ref .mono{max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.kb-stats{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.kb-stat{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;flex-wrap:wrap}
+.kb-stat .av{width:24px;height:24px;font-size:9px}
+.kb-mode{flex:none;font-size:11.5px;font-weight:700;border-radius:6px;padding:2px 8px;background:var(--green-bg);color:var(--green)}.kb-mode.ref{background:var(--blue-bg);color:var(--blue)}

@@ -464,6 +464,8 @@
         <div class="row">${btns.join('')}</div>
       </div></div>`;
     }
+    if (ui.modal.type === 'kb') return kbEditor();
+    if (ui.modal.type === 'refscope') return `<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" aria-label="لمن المرجع" data-stop="1"><div class="row" style="justify-content:space-between"><h2>مين يوصل لهالمرجع؟</h2><button class="btn sm" data-act="closeModal" aria-label="سكّر">✕</button></div><div class="mono help">${esc(ui.refEdit.path)}</div>${kbScopeChips(ui.refEdit.scope, 'refscope')}<div class="row"><button class="btn pri" data-act="closeModal">تم</button></div></div></div>`;
     if (ui.modal.type === 'search') {
       const q = ui.search || '';
       const res = searchResults(q);
@@ -601,8 +603,8 @@
       if (m.role === 'tool') { tools.push(m.text); return; }
       flush();
       const t = m.ts ? `<time>${esc(time(m.ts))}</time>` : '';
-      if (m.role === 'me') out.push(`<div class="m-row me">${msgFiles(m.files)}${m.text ? `<div class="bubble me">${md(m.text)}</div>` : ''}${t}</div>`);
-      else if (m.role === 'agent') out.push(`<div class="m-row agent"><div class="m-av">${avatar(a)}</div><div class="m-col"><div class="bubble agent">${md(m.text)}${m.streaming ? '<span class="caret"></span>' : ''}</div><div class="m-meta">${t}${m.streaming ? '' : `<button class="m-act" data-copy="${i}" data-id="${esc(a.id)}">نسخ</button>`}</div></div></div>`);
+      if (m.role === 'me') out.push(`<div class="m-row me">${msgFiles(m.files)}${m.text ? `<div class="bubble me">${md(m.text)}</div>` : ''}<div class="m-meta">${t}${m.text ? `<button class="m-act" data-kbfrom="${i}" data-id="${esc(a.id)}">احفظ بالمعرفة</button>` : ''}</div></div>`);
+      else if (m.role === 'agent') out.push(`<div class="m-row agent"><div class="m-av">${avatar(a)}</div><div class="m-col"><div class="bubble agent">${md(m.text)}${m.streaming ? '<span class="caret"></span>' : ''}</div><div class="m-meta">${t}${m.streaming ? '' : `<button class="m-act" data-copy="${i}" data-id="${esc(a.id)}">نسخ</button><button class="m-act" data-kbfrom="${i}" data-id="${esc(a.id)}">احفظ بالمعرفة</button>`}</div></div></div>`);
       else out.push(`<div class="m-sys">${esc(m.text)}${m.retry && i === a.chat.messages.length - 1 ? ` <button class="m-act" data-act="retryChat" data-id="${esc(a.id)}">أعد المحاولة</button>` : ''}</div>`);
     });
     flush();
@@ -679,14 +681,59 @@
   }
 
   // ---------- المعرفة ----------
+  function kbScopeChips(scope, attr) {
+    const all = !Array.isArray(scope) || !scope.length || scope === 'all';
+    return `<div class="chips"><button type="button" class="chip ${all ? 'on' : ''}" data-${attr}="all">الكل</button>${S.agents.map((a) => `<button type="button" class="chip ${!all && scope.includes(a.id) ? 'on' : ''}" data-${attr}="${esc(a.id)}">${esc(a.name)}</button>`).join('')}</div>`;
+  }
+  function scopeLabel(scope) {
+    if (!Array.isArray(scope) || !scope.length || scope === 'all') return '<span class="kb-scope">كل الـ agents</span>';
+    return scope.map((id) => { const a = agent(id); return a ? `<span class="kb-scope">${avatar(a)}${esc(a.name)}</span>` : ''; }).join('');
+  }
   function viewKnowledge() {
-    const val = draft('knowledge', S.knowledge || '');
-    const dirty = val !== (S.knowledge || '');
-    return `<header class="head"><div><h1>المعرفة المشتركة</h1><div class="sub">كل agent يقرا هذا الملف ويا كل شغل جديد، حتى ما تعيد الشرح. اكتب عنك وعن مشاريعك وأسلوبك.</div></div>
-      <div class="row"><button class="btn pri" data-act="saveKnowledge" ${dirty ? '' : 'disabled'}>حفظ</button></div></header>
-      <section class="card" style="padding:0;overflow:hidden"><label class="sr" for="kb">المعرفة</label>
-        <textarea id="kb" class="kb" data-draft="knowledge" spellcheck="false">${esc(val)}</textarea></section>
-      <div class="help">${ar(String(val).length)} حرف${String(val).length > 12000 ? ' · أطول من 12000 حرف، الزايد ما ينقرا' : ''}. التعديل يوصل لكل محادثة أو تاسك جديد، والمحادثات المفتوحة توصلها مع رسالتك الجاية.</div>`;
+    const kb = S.kb || { entries: [], suggestions: [], refs: [] };
+    const q = (ui.kbq || '').trim().toLowerCase();
+    const tags = [...new Set(kb.entries.flatMap((e) => e.tags || []))];
+    const list = kb.entries.filter((e) => (!ui.kbTag || (e.tags || []).includes(ui.kbTag)) && (!ui.kbAgent || ui.kbAgent === 'all' || e.scope === 'all' || (Array.isArray(e.scope) && e.scope.includes(ui.kbAgent))) && (!q || (e.title + ' ' + e.body + ' ' + (e.tags || []).join(' ')).toLowerCase().includes(q)))
+      .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt);
+    const stats = S.kbStats || [];
+    return `<header class="head"><div><h1>المعرفة المشتركة</h1><div class="sub">كل معلومة تكتبها هنا يعرفها الـ agents اللي تختارهم، وما تحتاج تعيد الشرح. وهم يقترحون معلومات جديدة يتعلمونها من الشغل، وانت توافق عليها.</div></div>
+      <div class="row"><button class="btn pri" data-act="kbNew">+ معلومة</button><button class="btn" data-act="kbAddRef" data-kind="file">+ ملف مرجعي</button><button class="btn" data-act="kbAddRef" data-kind="dir">+ فولدر مرجعي</button><button class="btn" data-act="kbImport">استيراد</button><button class="btn" data-act="kbExport">تصدير</button></div></header>
+
+    ${kb.suggestions.length ? `<section class="card kb-sugg"><div class="row" style="justify-content:space-between"><b>${ar(kb.suggestions.length)} معلومات اقترحها الـ agents</b><button class="btn sm dark" data-act="kbApproveAll">وافق على الكل</button></div>
+      ${kb.suggestions.map((sg) => `<div class="kb-sg">${avatar(agent(sg.agentId))}<div style="flex:1;min-width:0"><b>${esc(sg.title)}</b><div class="kb-body">${esc(sg.body)}</div></div><div class="row"><button class="btn sm pri" data-act="kbAccept" data-id="${sg.id}">احفظ</button><button class="btn sm" data-act="kbAcceptEdit" data-id="${sg.id}">عدّل</button><button class="btn sm" data-act="kbReject" data-id="${sg.id}">لا</button></div></div>`).join('')}</section>` : ''}
+
+    <div class="row" style="gap:10px">
+      <div class="kb-search">${icon.search}<label class="sr" for="kbq">بحث بالمعرفة</label><input id="kbq" data-kbq="1" value="${esc(ui.kbq || '')}" placeholder="دوّر بالمعرفة…" autocomplete="off"></div>
+      <label class="sr" for="kbAgentF">لمن</label><select id="kbAgentF" data-kbagent="1"><option value="all">كل الـ agents</option>${S.agents.map((a) => `<option value="${esc(a.id)}" ${ui.kbAgent === a.id ? 'selected' : ''}>اللي يعرفها: ${esc(a.name)}</option>`).join('')}</select>
+    </div>
+    ${tags.length ? `<div class="chips"><button class="chip ${!ui.kbTag ? 'on' : ''}" data-kbtag="">كل الوسوم</button>${tags.map((t) => `<button class="chip ${ui.kbTag === t ? 'on' : ''}" data-kbtag="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
+
+    <section class="kb-grid">${list.map((e) => `<article class="card kb-card ${e.pinned ? 'pinned' : ''}" data-act="kbEdit" data-id="${e.id}" tabindex="0" role="button" aria-label="${esc(e.title)}">
+        <div class="row" style="justify-content:space-between;flex-wrap:nowrap"><b class="kb-t">${e.pinned ? '<span class="kb-pin">مهم</span>' : ''}${esc(e.title)}</b><span class="kb-mode ${e.mode === 'ref' ? 'ref' : ''}">${e.mode === 'ref' ? 'عند الحاجة' : 'دائماً'}</span></div>
+        <div class="kb-body clamp">${esc(e.body)}</div>
+        <div class="row" style="gap:6px">${(e.tags || []).map((t) => `<span class="kb-tag">#${esc(t)}</span>`).join('')}${scopeLabel(e.scope)}${e.source === 'agent' ? '<span class="kb-tag">من agent</span>' : ''}</div>
+      </article>`).join('') || '<div class="empty" style="grid-column:1/-1">ماكو معلومات بعد. اضغط "+ معلومة".</div>'}</section>
+
+    ${(kb.refs || []).length ? `<section class="card" style="padding:14px 18px;display:flex;flex-direction:column;gap:8px"><b>المراجع على حاسبتك</b><div class="help">الـ agents يوصلون لهالملفات والفولدرات ويرجعولها وقت الحاجة، بدون ما تنسخ محتواها هنا.</div>
+      ${kb.refs.map((r) => `<div class="kb-ref"><span class="mono" title="${esc(r.path)}">${esc(r.path)}</span><input class="inp" style="flex:1;min-width:180px;height:36px" data-refnote="${r.id}" value="${esc(r.note || '')}" placeholder="شنو بيه؟ (مثلاً: دليل ألوان medmax)"><span>${scopeLabel(r.scope)}</span><button class="btn sm" data-act="kbRefScope" data-id="${r.id}">لمن؟</button><button class="btn sm danger" data-act="kbDeleteRef" data-id="${r.id}">شيل</button></div>`).join('')}</section>` : ''}
+
+    <section class="card" style="padding:14px 18px"><b>شكد يوصل لكل agent</b><div class="kb-stats">${stats.map((x) => `<div class="kb-stat">${avatar(agent(x.id))}<span>${esc(x.name)}</span><span class="muted">${ar(x.entries)} معلومة · ~${ar(Math.round(x.chars / 4))} توكن</span><div class="bar" style="flex:1;min-width:80px"><i style="width:${Math.min(100, Math.round(x.chars / 160))}%;background:${x.chars > 14000 ? 'var(--red)' : 'var(--accent)'}"></i></div></div>`).join('')}</div>
+      <div class="help" style="margin-top:6px">المعلومات "دائماً" تنقرا ويا كل شغل. خلي التفاصيل الطويلة "عند الحاجة" حتى تتحول لملفات يقراها الـ agent بس وقت ما يحتاجها، وهيج توفر توكنز وتسرّع الرد.</div></section>`;
+  }
+  function kbEditor() {
+    const e = ui.kbEdit;
+    const secret = /(sk-ant-|sk-or-|sk-proj-|gsk_|ghp_|github_pat_|AIza[0-9A-Za-z_-]{20}|password\s*[:=]|كلمة\s*(السر|المرور)\s*[:=])/i.test(e.body || '');
+    return `<div class="modal-bg"><form class="modal" role="dialog" aria-modal="true" aria-label="معلومة" data-stop="1" data-form="kbSave">
+      <div class="row" style="justify-content:space-between"><h2>${e.id ? 'تعديل معلومة' : 'معلومة جديدة'}</h2><button type="button" class="btn sm" data-act="closeModal" aria-label="سكّر">✕</button></div>
+      <label class="fld" for="kbT">العنوان<input id="kbT" class="inp" data-kbf="title" value="${esc(e.title || '')}" placeholder="مثلاً: ألوان medmax"></label>
+      <label class="fld" for="kbB">المعلومة<textarea id="kbB" class="inp" rows="8" data-kbf="body" placeholder="اكتب بوضوح وباختصار. مثلاً: اللون الأساسي #1E6FD9، والخط Cairo Bold.">${esc(e.body || '')}</textarea></label>
+      ${secret ? '<div class="errbox">يبين بيها كلمة سر أو مفتاح. المعرفة تنرسل للـ agents كنص عادي، فلا تحط أسرار هنا. المفاتيح مكانها الإعدادات.</div>' : ''}
+      <label class="fld" for="kbTags">وسوم (افصل بفاصلة)<input id="kbTags" class="inp" data-kbf="tags" value="${esc((e.tags || []).join('، '))}" placeholder="medmax، تصميم"></label>
+      <div class="fld">مين يعرفها؟${kbScopeChips(e.scope, 'kbscope')}</div>
+      <div class="fld">شلون توصلهم؟<div class="seg" style="grid-template-columns:1fr 1fr"><button type="button" class="${e.mode !== 'ref' ? 'on' : ''}" data-kbmode="always">دائماً (ويا كل شغل)</button><button type="button" class="${e.mode === 'ref' ? 'on' : ''}" data-kbmode="ref">عند الحاجة (ملف يقراه وقت يحتاجه)</button></div></div>
+      <label class="check" for="kbPin">مهمة، تنقرا قبل غيرها<input id="kbPin" type="checkbox" data-kbf="pinned" ${e.pinned ? 'checked' : ''}></label>
+      <div class="row"><button class="btn pri" type="submit">حفظ</button>${e.id ? `<button type="button" class="btn danger" data-act="kbDelete" data-id="${e.id}">حذف</button>` : ''}</div>
+    </form></div>`;
   }
 
   // ---------- الملخص اليومي ----------
@@ -712,7 +759,7 @@
     }
     for (const a of S.agents) a.chat.messages.forEach((m) => { if ((m.role === 'me' || m.role === 'agent') && hit(m.text)) out.push({ kind: 'chat', id: a.id, title: a.name, sub: m.role === 'me' ? 'رسالتك' : 'رده', snip: snip(m.text), ts: m.ts }); });
     for (const c of S.chains) if (hit(c.name) || c.steps.some((x) => hit(x.prompt) || hit(x.title))) out.push({ kind: 'chain', id: c.id, title: c.name, sub: 'سلسلة', snip: '', ts: c.createdAt });
-    if (hit(S.knowledge)) out.push({ kind: 'knowledge', id: 'kb', title: 'المعرفة المشتركة', sub: '', snip: snip(S.knowledge), ts: 0 });
+    for (const e of (S.kb && S.kb.entries) || []) { const f = [e.title, e.body].find(hit); if (f) out.push({ kind: 'kbentry', id: e.id, title: e.title, sub: 'المعرفة', snip: snip(f), ts: e.updatedAt }); }
     return out.sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 40);
   }
   function hl(text, q) { const e = esc(text); if (!q.trim()) return e; const qe = esc(q.trim()).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); return e.replace(new RegExp(qe, 'gi'), (m) => `<mark>${m}</mark>`); }
@@ -777,6 +824,8 @@
   document.addEventListener('input', (e) => {
     const el = e.target;
     if (el.dataset.search) { ui.search = el.value; renderModalOnly(); return; }
+    if (el.dataset.kbq) { ui.kbq = el.value; render(); return; }
+    if (el.dataset.kbf && ui.kbEdit) { const f = el.dataset.kbf; if (f === 'tags') ui.kbEdit.tags = el.value.split(/[،,]/).map((x) => x.trim()).filter(Boolean); else if (f === 'pinned') ui.kbEdit.pinned = el.checked; else ui.kbEdit[f] = el.value; if (f === 'body') { const had = !!document.querySelector('.modal .errbox'); const has = /(sk-ant-|sk-or-|sk-proj-|gsk_|ghp_|github_pat_|password\s*[:=])/i.test(el.value); if (had !== has) renderModalOnly(); } return; }
     if (el.dataset.draft === 'knowledge') { ui.drafts.knowledge = el.value; const b = document.querySelector('[data-act="saveKnowledge"]'); if (b) b.disabled = el.value === (S.knowledge || ''); return; }
     if (el.closest && el.closest('.composer') && el.tagName === 'TEXTAREA') { el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 180) + 'px'; }
     if (el.dataset.draft) ui.drafts[el.dataset.draft] = el.value;
@@ -790,6 +839,8 @@
   document.addEventListener('focusout', (e) => { if (e.target.tagName === 'SELECT' && ui.pendingRender) setTimeout(() => { if (!document.activeElement || document.activeElement.tagName !== 'SELECT') render(); }, 0); });
   document.addEventListener('change', (e) => {
     const el = e.target;
+    if (el.dataset.kbagent) { ui.kbAgent = el.value; ui.forceRender = true; render(); return; }
+    if (el.dataset.refnote) { const kb = S.kb; const r = kb.refs.find((x) => x.id === el.dataset.refnote); if (r) act('kbUpdateRef', { ref: { ...r, note: el.value } }); return; }
     if (el.dataset.setb) { act('saveSettings', { settings: { [el.dataset.setb]: el.checked } }).then(() => act('applyPrefs')); return; }
     if (el.dataset.set) act('saveSettings', { settings: { [el.dataset.set]: el.value } });
     if (el.dataset.taskAgent) act('updateTask', { id: el.dataset.taskAgent, patch: { agentId: el.value } });
@@ -833,6 +884,7 @@
 
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K' || e.code === 'KeyK')) { e.preventDefault(); openSearch(); return; }
+    if (e.key === 'Enter' && e.target.classList && e.target.classList.contains('kb-card')) { e.target.click(); return; }
     if (e.key === 'Enter' && e.target.dataset && e.target.dataset.search) { const first = document.querySelector('.sr-item'); if (first) first.click(); return; }
     if (e.key === 'Escape' && ui.modal) { ui.modal = null; render(); }
     if (e.key === 'Enter' && !e.shiftKey && e.target.tagName === 'TEXTAREA' && e.target.closest('form[data-form="chat"]')) {
@@ -867,6 +919,9 @@
       const id = f.dataset.id, k = 'chat-' + id, text = (ui.drafts[k] || '').trim(); const files = ui.attach[k] || [];
       if (!text && !files.length) return;
       act('sendChat', { id, text, files }); ui.drafts[k] = ''; ui.attach[k] = []; clearField(k); render();
+    } else if (kind === 'kbSave') {
+      const e = ui.kbEdit; if (!e || !(e.body || '').trim()) return;
+      act('kbSave', { entry: e }).then(() => { ui.kbEdit = null; ui.modal = null; ui.forceRender = true; render(); });
     } else if (kind === 'addKey') {
       const key = (ui.drafts.kKey || '').trim(); if (!key) return;
       act('addKey', { name: ui.drafts.kName, key, baseUrl: ui.drafts.kBase, model: ui.drafts.kModel }).then((r) => { ui.keyMsg = r; ui.drafts.kKey = ''; ui.drafts.kName = ''; ui.drafts.kBase = ''; ui.drafts.kModel = ''; ['kKey', 'kName', 'kBase', 'kModel'].forEach(clearField); render(); });
@@ -881,10 +936,15 @@
     if (t.classList && t.classList.contains('modal-bg')) { ui.modal = null; return render(); }
     const go = t.closest('[data-go]');
     if (go) { document.getElementById('main') && (document.getElementById('main').dataset.mode = 'x'); ui.view = go.dataset.go; if (ui.view.startsWith('agent:')) act('warmChat', { id: ui.view.slice(6) }); ui.modal = null; ui.settingsMsg = null; if (!ui.view.startsWith('agent:')) ui.agentDraft = null; return render(); }
+    const kbt = t.closest('[data-kbtag]'); if (kbt) { ui.kbTag = kbt.dataset.kbtag || null; return render(); }
+    const kbm = t.closest('[data-kbmode]'); if (kbm && ui.kbEdit) { ui.kbEdit.mode = kbm.dataset.kbmode; return renderModalOnly(); }
+    const kbs = t.closest('[data-kbscope]'); if (kbs && ui.kbEdit) { const v = kbs.dataset.kbscope; let sc = Array.isArray(ui.kbEdit.scope) ? ui.kbEdit.scope.slice() : []; if (v === 'all') sc = []; else sc = sc.includes(v) ? sc.filter((x) => x !== v) : [...sc, v]; ui.kbEdit.scope = sc.length ? sc : 'all'; return renderModalOnly(); }
+    const kbr = t.closest('[data-refscope]'); if (kbr && ui.refEdit) { const v = kbr.dataset.refscope; let sc = Array.isArray(ui.refEdit.scope) ? ui.refEdit.scope.slice() : []; if (v === 'all') sc = []; else sc = sc.includes(v) ? sc.filter((x) => x !== v) : [...sc, v]; ui.refEdit.scope = sc.length ? sc : 'all'; act('kbUpdateRef', { ref: ui.refEdit }); return renderModalOnly(); }
+    const kbf = t.closest('[data-kbfrom]'); if (kbf) { const a = agent(kbf.dataset.id); const m = a && a.chat.messages[Number(kbf.dataset.kbfrom)]; if (m) { const first = m.text.split('\n')[0].replace(/[#*`]/g, '').slice(0, 60); ui.kbEdit = { title: first, body: m.text, tags: [], scope: [a.id], mode: m.text.length > 1500 ? 'ref' : 'always', pinned: false, source: 'chat' }; ui.modal = { type: 'kb' }; render(); } return; }
     const thb = t.closest('[data-theme-set]'); if (thb) { act('saveSettings', { settings: { theme: thb.dataset.themeSet } }); return; }
     const scb = t.closest('[data-sched]'); if (scb) { ui.sched = { kind: scb.dataset.sched, days: ui.sched.days || [] }; return render(); }
     const dyb = t.closest('[data-day]'); if (dyb) { const d = Number(dyb.dataset.day); const ds = ui.sched.days || []; ui.sched.days = ds.includes(d) ? ds.filter((x) => x !== d) : [...ds, d]; return render(); }
-    const sri = t.closest('[data-sr-kind]'); if (sri) { const k = sri.dataset.srKind, id = sri.dataset.srId; ui.modal = null; const mm = document.getElementById('main'); if (mm) mm.dataset.mode = 'x'; if (k === 'task') ui.modal = { type: 'task', id }; else if (k === 'chat') { ui.view = 'agent:' + id; ui.agentDraft = null; act('warmChat', { id }); } else if (k === 'chain') { ui.view = 'chains'; ui.chainId = id; ui.pendingChain = null; } else if (k === 'knowledge') ui.view = 'knowledge'; return render(); }
+    const sri = t.closest('[data-sr-kind]'); if (sri) { const k = sri.dataset.srKind, id = sri.dataset.srId; ui.modal = null; const mm = document.getElementById('main'); if (mm) mm.dataset.mode = 'x'; if (k === 'task') ui.modal = { type: 'task', id }; else if (k === 'chat') { ui.view = 'agent:' + id; ui.agentDraft = null; act('warmChat', { id }); } else if (k === 'chain') { ui.view = 'chains'; ui.chainId = id; ui.pendingChain = null; } else if (k === 'knowledge') ui.view = 'knowledge'; else if (k === 'kbentry') { ui.view = 'knowledge'; const e = S.kb.entries.find((x) => x.id === id); if (e) { ui.kbEdit = JSON.parse(JSON.stringify(e)); ui.modal = { type: 'kb' }; } } return render(); }
     const kmb = t.closest('[data-keymode]'); if (kmb) { act('setKeyMode', { mode: kmb.dataset.keymode }); return; }
     const qw = t.closest('[data-qws]'); if (qw) { ui.qws = { type: qw.dataset.qws }; return render(); }
     const ua = t.closest('[data-unattach]'); if (ua) { (ui.attach[ua.dataset.unattach] || []).splice(Number(ua.dataset.i), 1); return render(); }
@@ -928,6 +988,18 @@
       case 'openLog': return act('openLog');
       case 'retryChat': return act('retryChat', { id });
       case 'openSearch': return openSearch();
+      case 'kbNew': ui.kbEdit = { title: '', body: '', tags: [], scope: 'all', mode: 'always', pinned: false }; ui.modal = { type: 'kb' }; render(); setTimeout(() => { const el = document.getElementById('kbT'); if (el) el.focus(); }, 0); return;
+      case 'kbEdit': { const e = S.kb.entries.find((x) => x.id === id); if (e) { ui.kbEdit = JSON.parse(JSON.stringify(e)); ui.modal = { type: 'kb' }; render(); } return; }
+      case 'kbDelete': if (confirm('تحذف هالمعلومة؟')) { await act('kbDelete', { id }); ui.modal = null; ui.kbEdit = null; render(); } return;
+      case 'kbAccept': { const sg = S.kb.suggestions.find((x) => x.id === id); if (sg) act('kbSave', { entry: { title: sg.title, body: sg.body, scope: 'all', mode: 'always', source: 'agent', fromSuggestion: sg.id } }); return; }
+      case 'kbAcceptEdit': { const sg = S.kb.suggestions.find((x) => x.id === id); if (sg) { ui.kbEdit = { title: sg.title, body: sg.body, tags: [], scope: sg.agentId ? [sg.agentId] : 'all', mode: 'always', pinned: false, source: 'agent', fromSuggestion: sg.id }; ui.modal = { type: 'kb' }; render(); } return; }
+      case 'kbReject': return act('kbReject', { id });
+      case 'kbApproveAll': return act('kbApproveAll');
+      case 'kbAddRef': return act('kbAddRef', { kind: b.dataset.kind });
+      case 'kbDeleteRef': if (confirm('تشيل هالمرجع؟ الملف نفسه يبقى بحاسبتك.')) act('kbDeleteRef', { id }); return;
+      case 'kbRefScope': { const r = S.kb.refs.find((x) => x.id === id); if (r) { ui.refEdit = JSON.parse(JSON.stringify(r)); ui.modal = { type: 'refscope' }; render(); } return; }
+      case 'kbExport': { const f = await act('kbExport'); if (f) alert('انحفظ: ' + f); return; }
+      case 'kbImport': { const n = await act('kbImport'); if (n) alert('انضافت ' + n + ' معلومة'); return; }
       case 'saveKnowledge': { await act('saveKnowledge', { text: ui.drafts.knowledge != null ? ui.drafts.knowledge : S.knowledge }); delete ui.drafts.knowledge; return render(); }
       case 'toggleSchedule': case 'deleteSchedule': case 'runScheduleNow': if (b.dataset.act === 'deleteSchedule' && !confirm('تحذف هالجدولة؟')) return; return act(b.dataset.act, { id });
       case 'openSummaries': ui.modal = { type: 'summaries' }; return render();

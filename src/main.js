@@ -72,7 +72,7 @@ if (UPD) UPD.onChange = () => { if (!sendTimer) sendTimer = setTimeout(() => { s
 function snapshot() {
   const k = onKey();
   const settings = { ...state.settings, apiKeys: (state.settings.apiKeys || []).map(({ enc: _e, ...r }) => ({ ...r, exhausted: r.exhaustedUntil > now() })) };
-  return { ...state, settings, authNow: k ? { key: k.name, until: auth().limitUntil, mode: state.settings.keyMode || 'auto' } : null, hotkeyActive: typeof hotkeyOn !== 'undefined' ? hotkeyOn : null, hasVoiceKey: (state.settings.apiKeys || []).some((x) => x.provider === 'groq' || x.provider === 'openai'), running: [...procs.keys()], exeFound: !!resolveClaude(state.settings.claudePath), app: UPD ? { version: UPD.version, update: UPD.status } : { version: app.getVersion(), update: { state: 'idle' } } };
+  return { ...state, settings, authNow: k ? { key: k.name, until: auth().limitUntil, mode: state.settings.keyMode || 'auto' } : null, hotkeyActive: typeof hotkeyOn !== 'undefined' ? hotkeyOn : null, kbStats: state.kb ? kbStats() : [], hasVoiceKey: (state.settings.apiKeys || []).some((x) => x.provider === 'groq' || x.provider === 'openai'), running: [...procs.keys()], exeFound: !!resolveClaude(state.settings.claudePath), app: UPD ? { version: UPD.version, update: UPD.status } : { version: app.getVersion(), update: { state: 'idle' } } };
 }
 function push() {
   if (!win || win.isDestroyed()) return;
@@ -231,7 +231,7 @@ function git(args, cwd) {
 const wsCache = new Map();
 function slug(x) { return String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(-40) || 'repo'; }
 function attachDir(agId) { const d = path.join(app.getPath('userData'), 'attachments', agId); fs.mkdirSync(d, { recursive: true }); return d; }
-function addDirsFor(ag) { return [attachDir(ag.id), ...((ag.extraDirs || []).filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }))]; }
+function addDirsFor(ag) { return [attachDir(ag.id), ...kbDirsFor(ag), ...((ag.extraDirs || []).filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }))]; }
 function filesNote(files) { return files && files.length ? '\n\n[ملفات مرفقة، اقراها من هالمسارات]\n' + files.map((f) => '- ' + f.path).join('\n') : ''; }
 async function prepareWorkspace(ag, fast) {
   const key = ag.id + '|' + JSON.stringify(ag.workspace);
@@ -285,7 +285,7 @@ function instructions(ag, wsInfo) {
     'قسّم شغلك لخطوات بأداة TodoWrite وحدّثها أول بأول حتى يبين تقدمك بغرفة العمليات.',
     `إذا احتجت قرار أو موافقة، اكتب سؤالك بوضوح وخلّي آخر سطر بردك بالضبط: ${WAIT_MARK}`,
     'ردودك بالعربي ومختصرة. بنهاية الشغل اكتب ملخص قصير لشنو سويت ووين الملفات.',
-    knowledgeBlock(),
+    kbForAgent(ag),
     ''
   ].filter(Boolean).join('\n');
 }
@@ -405,6 +405,7 @@ function onTaskEvent(t, ev) {
       t.status = 'waiting'; t.waitReason = 'question'; t.result = res.replace(WAIT_MARK, '').trim();
       event(`${ag.name} يسألك بـ "${t.title}"`, ag.id); notify(ag.name, 'عنده سؤال إلك');
     } else {
+      res = extractLearn(res, t.agentId);
       t.status = 'done'; t.result = res; t.doneAt = now();
       if (t.todos) t.todos = t.todos.map((x) => ({ ...x, status: 'completed' }));
       event(`${ag.name} خلص: ${t.title}`, ag.id); notify(ag.name, 'خلص: ' + t.title);
@@ -505,7 +506,7 @@ function onChatEvent(ag, ev, cp) {
   } else if (ev.type === 'assistant' && ev.message) {
     for (const c of ev.message.content || []) {
       if (c.type === 'text' && c.text.trim()) {
-        const txt = c.text.replace(WAIT_MARK, '').trim();
+        const txt = extractLearn(c.text.replace(WAIT_MARK, '').trim(), ag.id);
         if (!endStream(ag, txt)) ag.chat.messages.push({ role: 'agent', text: txt, ts: now() });
         cp.lastText = txt;
       } else if (c.type === 'tool_use' && c.name !== 'TodoWrite') {
@@ -516,7 +517,7 @@ function onChatEvent(ag, ev, cp) {
   } else if (ev.type === 'result') {
     endStream(ag);
     ag.chat.sessionId = ev.session_id || ag.chat.sessionId; addUsage(ev.usage);
-    const res = String(ev.result || '').replace(WAIT_MARK, '').trim();
+    const res = String(ev.result || '').replace(WAIT_MARK, '').replace(LEARN_RE, '').trim();
     checkLogin(res, ev.is_error);
     clearTimeout(cp.watchdog);
     if (isLimitText(res) && (cp.limitRetry || 0) < 3) {
@@ -644,7 +645,12 @@ async function sendChat(ag, text, queued, files) {
   try { cp = await spawnChat(ag); }
   catch (e) { ag.chat.running = false; ag.chat.messages.push({ role: 'sys', text: e.message, ts: now() }); return changed(); }
   clearTimeout(cp.idleT);
-  const prompt = ag.chat.sessionId || cp.introduced ? fullText : instructions(ag, cp.wsInfo) + '\n[محادثة]\n' + fullText;
+  const kbv = ensureKb().ver;
+  let prompt;
+  if (ag.chat.sessionId || cp.introduced) {
+    prompt = ag.chat.kbVer !== kbv && ag.chat.kbVer != null ? '[تحديث بالمعرفة المشتركة، اعتمد هالنسخة بدل القديمة]\n' + kbForAgent(ag) + '\n\n[رسالتي]\n' + fullText : fullText;
+  } else prompt = instructions(ag, cp.wsInfo) + '\n[محادثة]\n' + fullText;
+  ag.chat.kbVer = kbv;
   cp.introduced = true;
   cp.lastSent = fullText;
   cp.turnStart = now(); cp.firstToken = false;
@@ -755,6 +761,41 @@ const actions = {
   },
   setKeyMode: ({ mode }) => { state.settings.keyMode = mode; for (const id of [...chatProcs.keys()]) killChat(id); changed(); },
   backToSub: () => { auth().limitUntil = 0; auth().keyId = null; for (const id of [...chatProcs.keys()]) killChat(id); event('رجع يشتغل على اشتراك Claude'); changed(); },
+  kbSave: ({ entry }) => {
+    const kb = ensureKb();
+    const e = { id: entry.id || uid(), title: String(entry.title || '').trim().slice(0, 120) || 'بدون عنوان', body: String(entry.body || '').trim(), tags: (entry.tags || []).map((x) => String(x).trim()).filter(Boolean).slice(0, 8), scope: entry.scope === 'all' || !Array.isArray(entry.scope) || !entry.scope.length ? 'all' : entry.scope, mode: entry.mode === 'ref' ? 'ref' : 'always', pinned: !!entry.pinned, source: entry.source || 'manual', updatedAt: now() };
+    const i = kb.entries.findIndex((x) => x.id === e.id);
+    if (i >= 0) kb.entries[i] = { ...kb.entries[i], ...e }; else kb.entries.push(e);
+    if (entry.fromSuggestion) kb.suggestions = kb.suggestions.filter((x) => x.id !== entry.fromSuggestion);
+    bumpKb(); return { ok: true, id: e.id, secret: SECRET_RE.test(e.body) };
+  },
+  kbDelete: ({ id }) => { const kb = ensureKb(); kb.entries = kb.entries.filter((e) => e.id !== id); bumpKb(); },
+  kbReject: ({ id }) => { const kb = ensureKb(); kb.suggestions = kb.suggestions.filter((e) => e.id !== id); changed(); },
+  kbApproveAll: () => { const kb = ensureKb(); for (const sg of kb.suggestions) kb.entries.push({ id: uid(), title: sg.title, body: sg.body, tags: [], scope: 'all', mode: 'always', pinned: false, source: 'agent', updatedAt: now() }); kb.suggestions = []; bumpKb(); },
+  kbAddRef: async ({ kind }) => {
+    const r = await dialog.showOpenDialog(win, { properties: kind === 'dir' ? ['openDirectory'] : ['openFile', 'multiSelections'] });
+    if (r.canceled) return; const kb = ensureKb();
+    for (const p of r.filePaths) if (!kb.refs.some((x) => x.path === p)) kb.refs.push({ id: uid(), path: p, note: '', scope: 'all' });
+    for (const id of [...chatProcs.keys()]) killChat(id);
+    bumpKb();
+  },
+  kbUpdateRef: ({ ref }) => { const kb = ensureKb(); const r = kb.refs.find((x) => x.id === ref.id); if (r) { r.note = String(ref.note || ''); r.scope = ref.scope === 'all' || !Array.isArray(ref.scope) || !ref.scope.length ? 'all' : ref.scope; for (const id of [...chatProcs.keys()]) killChat(id); bumpKb(); } },
+  kbDeleteRef: ({ id }) => { const kb = ensureKb(); kb.refs = kb.refs.filter((x) => x.id !== id); for (const cid of [...chatProcs.keys()]) killChat(cid); bumpKb(); },
+  kbExport: async () => {
+    const kb = ensureKb();
+    const r = await dialog.showSaveDialog(win, { defaultPath: 'المعرفة-المشتركة.md', filters: [{ name: 'Markdown', extensions: ['md'] }] });
+    if (r.canceled || !r.filePath) return null;
+    fs.writeFileSync(r.filePath, kb.entries.map((e) => '# ' + e.title + '\n' + e.body + '\n').join('\n'));
+    return r.filePath;
+  },
+  kbImport: async () => {
+    const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Markdown / نص', extensions: ['md', 'txt'] }] });
+    if (r.canceled || !r.filePaths[0]) return 0;
+    const items = parseKbMarkdown(fs.readFileSync(r.filePaths[0], 'utf8'));
+    const kb = ensureKb();
+    for (const it of items) kb.entries.push({ id: uid(), title: it.title, body: it.body, tags: [], scope: 'all', mode: 'always', pinned: false, source: 'import', updatedAt: now() });
+    bumpKb(); return items.length;
+  },
   saveKnowledge: ({ text }) => { state.knowledge = String(text || ''); state.knowledgeVer = (state.knowledgeVer || 0) + 1; changed(); },
   addSchedule: (sc) => {
     const item = { id: uid(), title: String(sc.title || '').trim(), agentId: sc.agentId, project: sc.project || '', workspace: sc.workspace || null, kind: sc.kind, time: sc.time || '09:00', days: sc.days || [], at: sc.at || null, enabled: true, createdAt: now() };
@@ -936,7 +977,92 @@ function setAppMenu() {
 }
 
 
-// ================= المعرفة المشتركة =================
+
+// ================= المعرفة المشتركة (قاعدة معرفة) =================
+const LEARN_RE = /^\s*\[احفظ_معرفة\]\s*(.+?)\s*::\s*([\s\S]+?)\s*$/gm;
+function kbDir() { const d = path.join(app.getPath('userData'), 'kb'); fs.mkdirSync(d, { recursive: true }); return d; }
+function ensureKb() {
+  if (state.kb && Array.isArray(state.kb.entries)) return state.kb;
+  const entries = [];
+  const src = state.knowledge != null ? String(state.knowledge) : defaultKnowledge();
+  let cur = null;
+  for (const line of src.split('\n')) {
+    const h = /^#{1,3}\s+(.+)$/.exec(line);
+    if (h) { cur = { title: h[1].trim(), body: [] }; entries.push(cur); continue; }
+    if (!cur) { cur = { title: 'عام', body: [] }; entries.push(cur); }
+    cur.body.push(line);
+  }
+  state.kb = {
+    ver: 1,
+    entries: entries.filter((e) => e.body.join('').trim()).map((e) => ({ id: uid(), title: e.title, body: e.body.join('\n').trim(), tags: [], scope: 'all', mode: 'always', pinned: false, source: 'manual', updatedAt: now() })),
+    suggestions: [], refs: []
+  };
+  return state.kb;
+}
+function inScope(item, ag) { return !item.scope || item.scope === 'all' || (Array.isArray(item.scope) && item.scope.includes(ag.id)); }
+function kbFile(e) { return path.join(kbDir(), (e.title || 'entry').replace(/[\\/:*?"<>|]+/g, '-').slice(0, 60) + '-' + e.id + '.md'); }
+function syncKbFiles() {
+  const kb = ensureKb(); const want = new Set();
+  for (const e of kb.entries.filter((x) => x.mode === 'ref')) {
+    const f = kbFile(e); want.add(path.basename(f));
+    try { fs.writeFileSync(f, `# ${e.title}\n${e.tags && e.tags.length ? 'وسوم: ' + e.tags.join('، ') + '\n' : ''}\n${e.body}\n`); } catch {}
+  }
+  try { for (const n of fs.readdirSync(kbDir())) if (n.endsWith('.md') && !want.has(n)) fs.rmSync(path.join(kbDir(), n), { force: true }); } catch {}
+}
+function kbDirsFor(ag) {
+  const kb = ensureKb(); const dirs = [kbDir()];
+  for (const r of kb.refs || []) {
+    if (!inScope(r, ag)) continue;
+    try { const st = fs.statSync(r.path); dirs.push(st.isDirectory() ? r.path : path.dirname(r.path)); } catch {}
+  }
+  return [...new Set(dirs)];
+}
+function kbForAgent(ag) {
+  const kb = ensureKb();
+  const mine = kb.entries.filter((e) => inScope(e, ag));
+  const always = mine.filter((e) => e.mode !== 'ref').sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+  const refs = mine.filter((e) => e.mode === 'ref');
+  const files = (kb.refs || []).filter((r) => inScope(r, ag));
+  const out = [];
+  if (always.length) {
+    let txt = always.map((e) => `## ${e.title}${e.pinned ? ' (مهم)' : ''}\n${e.body}`).join('\n\n');
+    if (txt.length > 14000) txt = txt.slice(0, 14000) + '\n…';
+    out.push('[المعرفة المشتركة: معلومات ثابتة عن صاحب المكتب وشغله، التزم بيها]\n' + txt);
+  }
+  if (refs.length) out.push('[ملفات معرفة تفصيلية، اقرا الملف بس إذا يفيد الشغل]\n' + refs.map((e) => `- ${e.title}${e.tags && e.tags.length ? ' [' + e.tags.join('، ') + ']' : ''}: ${kbFile(e)}`).join('\n'));
+  if (files.length) out.push('[مراجع على الحاسبة، ارجعلها وقت الحاجة]\n' + files.map((r) => `- ${r.path}${r.note ? ' — ' + r.note : ''}`).join('\n'));
+  out.push('[التعلّم] إذا عرفت معلومة ثابتة راح تفيد بالمستقبل (تفضيل، قرار، قاعدة، معلومة عن مشروع) وما موجودة فوك، اكتبها بآخر ردك بسطر مستقل بهالشكل بالضبط: [احفظ_معرفة] العنوان :: المعلومة. لا تكتب أسرار أو كلمات سر أو مفاتيح. صاحب المكتب يوافق عليها قبل لا تنحفظ.');
+  return out.join('\n\n');
+}
+function extractLearn(text, agentId) {
+  if (!text || !/\[احفظ_معرفة\]/.test(text)) return text;
+  const kb = ensureKb();
+  let m; LEARN_RE.lastIndex = 0;
+  while ((m = LEARN_RE.exec(text))) {
+    const title = m[1].trim().slice(0, 100), body = m[2].trim().slice(0, 2000);
+    if (!title || !body) continue;
+    const dup = kb.entries.some((e) => e.title === title && e.body === body) || kb.suggestions.some((x) => x.title === title && x.body === body);
+    if (!dup) { kb.suggestions.push({ id: uid(), title, body, agentId, ts: now() }); event(`${(agentById(agentId) || {}).name || 'agent'} اقترح معلومة للمعرفة: ${title}`, agentId); }
+  }
+  return text.replace(LEARN_RE, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+function bumpKb() { const kb = ensureKb(); kb.ver = (kb.ver || 0) + 1; syncKbFiles(); changed(); }
+const SECRET_RE = /(sk-ant-|sk-or-|sk-proj-|gsk_|ghp_|github_pat_|AIza[0-9A-Za-z_-]{20}|xox[bp]-|password\s*[:=]|كلمة\s*(السر|المرور)\s*[:=])/i;
+function kbStats() {
+  const kb = ensureKb();
+  return state.agents.map((a) => ({ id: a.id, name: a.name, chars: kbForAgent(a).length, entries: kb.entries.filter((e) => inScope(e, a)).length }));
+}
+function parseKbMarkdown(md) {
+  const out = []; let cur = null;
+  for (const line of String(md).split('\n')) {
+    const h = /^#{1,3}\s+(.+)$/.exec(line);
+    if (h) { cur = { title: h[1].trim(), body: [] }; out.push(cur); continue; }
+    if (cur) cur.body.push(line);
+  }
+  return out.filter((e) => e.body.join('').trim()).map((e) => ({ title: e.title, body: e.body.join('\n').trim() }));
+}
+
+// ================= المعرفة المشتركة (قديم) =================
 function defaultKnowledge() {
   return [
     '# عني',
@@ -1191,7 +1317,7 @@ else {
     if (process.platform === 'win32') app.setAppUserModelId('com.mustafa.almaktab');
     load(); createWindow(); schedule();
     if (!state.schedules) state.schedules = [];
-    if (state.knowledge == null) state.knowledge = defaultKnowledge();
+    ensureKb(); syncKbFiles();
     setupTray(); setupHotkey();
     setInterval(() => { try { tickSchedules(); tickSummary(); } catch (e) { console.error(e); } }, 30000);
     setTimeout(() => { try { tickSchedules(); tickSummary(); } catch {} }, 3000);
