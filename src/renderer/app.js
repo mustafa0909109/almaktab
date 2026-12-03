@@ -288,7 +288,7 @@
     const banner = !S.exeFound ? `<div class="banner"><span>ما لگيت Claude Code على هاي الحاسبة. لازم يكون منصّب وانت داخل بحسابك.</span><button class="btn sm" data-go="settings">الإعدادات</button></div>` : '';
     const mode = ui.opsMode === 'cards' ? 'cards' : 'scene';
     const keyBanner = S.authNow ? `<div class="banner"><span>${S.authNow.mode === 'auto' ? 'اشتراك Claude وصل حده، فهسه الشغل يمشي على' : 'الشغل يمشي على'} مفتاح API "${esc(S.authNow.key)}".</span>${S.authNow.mode === 'auto' ? '<button class="btn sm" data-act="backToSub">رجّع للاشتراك</button>' : ''}</div>` : '';
-    return `${banner}${loginBanner()}${keyBanner}
+    return `${banner}${loginBanner()}${keyBanner}${selfDevBanner()}
     <header class="head">
       <div><h1>غرفة العمليات</h1><div class="sub">${parts.join(' · ') || 'الكل فاضي هسه'}</div></div>
       <div class="row">
@@ -464,6 +464,17 @@
         <div class="row">${btns.join('')}</div>
       </div></div>`;
     }
+    if (ui.modal.type === 'selfdev') {
+      const d = ui.sdDiff, r = ui.sdResult;
+      return `<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" aria-label="تحديث المكتب" data-stop="1" style="width:min(900px,100%)">
+        <div class="row" style="justify-content:space-between"><h2>تحديث للمكتب</h2><button class="btn sm" data-act="closeModal" aria-label="سكّر">✕</button></div>
+        ${S.selfDevPending ? `<div class="note" style="max-height:none">${esc(S.selfDevPending.desc)}</div>` : ''}
+        ${r ? `<div class="key-test">${r.lines.map((l) => `<div class="${l.ok ? 'kt-ok' : 'kt-bad'}" style="white-space:pre-wrap">${l.ok ? '✓' : '✗'} ${esc(l.text)}</div>`).join('')}</div>` : ''}
+        ${r && r.ok ? '<div class="row"><button class="btn pri" data-act="applyUpdate" data-when="now">أعد التشغيل وجرّبه</button><span class="help">إذا ما عجبك، ترجع للنسخة السابقة من الإعدادات.</span></div>' : ''}
+        ${!r || !r.ok ? `${!d ? '<div class="help">دا أجيب التغييرات…</div>' : d.files.length ? `<div class="diff">${d.files.map((f) => `<details class="df" ${d.files.length <= 3 ? 'open' : ''}><summary><span class="mono">${esc(f.path)}</span>${f.status === 'new' ? '<span class="pill st-done" style="font-size:11px;padding:1px 8px">جديد</span>' : ''}<span class="df-n"><b class="add">+${f.add}</b> <b class="del">−${f.del}</b></span></summary><pre class="dl">${f.lines.map((l) => `<span class="${l.startsWith('+') ? 'a' : l.startsWith('-') ? 'd' : l.startsWith('@@') ? 'h' : ''}">${esc(l)}</span>`).join('')}</pre></details>`).join('')}</div>` : '<div class="help">ماكو تغييرات بالكود.</div>'}
+        <div class="row"><button class="btn pri" data-act="selfDevApply" ${ui.sdBusy ? 'disabled' : ''}>${ui.sdBusy ? 'دا أطبّق…' : 'طبّق التحديث'}</button><button class="btn danger" data-act="selfDevDiscard">ارفضه وارجع الكود</button></div>` : ''}
+      </div></div>`;
+    }
     if (ui.modal.type === 'kb') return kbEditor();
     if (ui.modal.type === 'refscope') return `<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" aria-label="لمن المرجع" data-stop="1"><div class="row" style="justify-content:space-between"><h2>مين يوصل لهالمرجع؟</h2><button class="btn sm" data-act="closeModal" aria-label="سكّر">✕</button></div><div class="mono help">${esc(ui.refEdit.path)}</div>${kbScopeChips(ui.refEdit.scope, 'refscope')}<div class="row"><button class="btn pri" data-act="closeModal">تم</button></div></div></div>`;
     if (ui.modal.type === 'search') {
@@ -553,6 +564,7 @@
           <div class="row"><button class="ws-chip" data-act="${a.workspace.type === 'cloud' ? 'noop' : 'changeFolder'}" data-id="${esc(a.id)}" title="${esc(wsLabel(a))}">${a.workspace.type === 'cloud' ? icon.cloud + ' ' + esc((a.workspace.repo || '').split('/').pop() || 'مستودع') : icon.folder + ' ' + esc((a.workspace.folder || 'Almaktab\\' + a.id).split(/[\\/]/).pop())}${a.workspace.type === 'cloud' ? '' : ' · تغيير'}</button>${a.chat.lastLatency ? `<span class="help" title="الوقت لحد ما بدأ آخر رد">أول رد: ${(a.chat.lastLatency / 1000).toFixed(1)}ث</span>` : ''}<span class="badge">${esc(MODEL_LABEL[a.model] || a.model)}</span>${t && status !== 'idle' ? `<button class="btn sm" data-act="openTask" data-id="${t.id}">التاسك</button>` : ''}<button class="btn sm" data-act="newChat" data-id="${esc(a.id)}">محادثة جديدة</button></div>
         </div>
         ${S.needsLogin ? `<div style="padding:12px 28px 0">${loginBanner()}</div>` : ''}
+        ${S.selfDevPending ? `<div style="padding:12px 28px 0">${selfDevBanner()}</div>` : ''}
         ${waiting ? `<div style="padding:12px 28px 0"><div class="banner"><span>${waiting.waitReason === 'permission' ? 'يحتاج موافقتك: ' + esc((waiting.denials || []).join('، ')) : 'سؤاله: ' + esc(String(waiting.result || '').slice(0, 300))}</span>${waiting.waitReason === 'permission' ? `<button class="btn sm dark" data-act="allowTask" data-id="${waiting.id}">اسمحله</button>` : ''}</div><div class="help" style="margin-top:6px">ردك هنا يروح للتاسك "${esc(waiting.title)}".</div></div>` : ''}
         <div class="msgs" data-keep-scroll="chat-${esc(a.id)}" data-stick="1"><div class="msgs-in">${msgs || `<div class="chat-empty">${avatar(a, 'xl')}<div class="ce-t">احجي ويا ${esc(a.name)}</div><div class="ce-s">يشتغل بفولدره ويشوف ملفاته، ويرد عليك مباشرة.</div><div class="chips" style="justify-content:center">${['شنو دتشتغل هسه؟', 'لخصلي آخر شغل سويته', 'شنو الملفات اللي بفولدرك؟'].map((q) => `<button class="chip" data-suggest="${esc(q)}" data-id="${esc(a.id)}">${esc(q)}</button>`).join('')}</div></div>`}${a.chat.running && !(a.chat.messages.length && a.chat.messages[a.chat.messages.length - 1].streaming) ? `<div class="m-row agent"><div class="m-av">${avatar(a)}</div><div class="bubble agent dots"><i></i><i></i><i></i><span class="think" data-since="${a.chat.turnStartedAt || Date.now()}">يفكر…</span></div></div>` : ''}</div></div>
         <form class="composer" data-form="chat" data-id="${esc(a.id)}" data-drop="chat-${esc(a.id)}" data-agent="${esc(a.id)}">${fileChips(ui.attach['chat-' + a.id], 'chat-' + a.id)}<div class="box">
@@ -772,7 +784,7 @@
     if (!d.files.length) return `<div class="help">${esc(d.note || 'ماكو تغييرات بالملفات.')}</div>`;
     return `<div class="diff">${d.note ? `<div class="help">${esc(d.note)}</div>` : ''}${d.commits && d.commits.length ? `<div class="help">سوّى ${ar(d.commits.length)} commit: ${esc(d.commits.slice(0, 3).join(' · '))}</div>` : ''}
       ${d.files.map((f, i) => `<details class="df" ${d.files.length <= 3 ? 'open' : ''}><summary><span class="mono">${esc(f.path)}</span>${f.status === 'new' ? '<span class="pill st-done" style="font-size:11px;padding:1px 8px">جديد</span>' : ''}<span class="df-n"><b class="add">+${f.add}</b> <b class="del">−${f.del}</b></span>${d.git ? `<button class="btn sm" data-act="revertFile" data-id="${t.id}" data-i="${i}">رجّع هذا الملف</button>` : ''}</summary>
-        ${f.lines.length ? `<pre class="dl">${f.lines.map((l) => `<span class="${l.startsWith('+') ? 'a' : l.startsWith('-') ? 'd' : l.startsWith('@@') ? 'h' : ''}">${esc(l)}</span>`).join('\n')}</pre>` : ''}</details>`).join('')}</div>`;
+        ${f.lines.length ? `<pre class="dl">${f.lines.map((l) => `<span class="${l.startsWith('+') ? 'a' : l.startsWith('-') ? 'd' : l.startsWith('@@') ? 'h' : ''}">${esc(l)}</span>`).join('')}</pre>` : ''}</details>`).join('')}</div>`;
   }
 
   // ---------- الإعدادات ----------
@@ -797,12 +809,29 @@
         ${st.hotkeyOn !== false && !S.hotkeyActive ? '<div class="help" style="color:var(--amber)">الاختصار ماخذه برنامج ثاني، فما اشتغل.</div>' : ''}
         <div class="row"><label class="check" for="sSum" style="flex:1">ملخص يومي<input id="sSum" type="checkbox" data-setb="summaryOn" ${st.summaryOn !== false ? 'checked' : ''}></label><label class="sr" for="sSumT">وقت الملخص</label><input id="sSumT" type="time" class="inp" data-set="summaryTime" value="${esc(st.summaryTime || '21:00')}" style="width:130px"></div>
       </div>
+      ${selfDevSection()}
       ${keysSection()}
       <div class="row" style="border-top:1px solid var(--line2);padding-top:16px"><span>الإصدار <span class="mono">${esc(S.app ? S.app.version : '')}</span></span><span class="muted" style="font-size:13px">${esc(updText())}</span><button class="btn sm" data-act="checkUpdate">افحص التحديثات</button></div>
       ${msg ? `<div class="${msg.ok ? 'okbox' : 'errbox'}">${esc(msg.text)}</div>` : ''}
     </section>`;
   }
 
+  function selfDevSection() {
+    const st = S.settings; const v = ui.versions;
+    return `<div style="border-top:1px solid var(--line2);padding-top:16px;display:flex;flex-direction:column;gap:12px">
+      <div><div style="font-size:16px;font-weight:800">المكتب يطوّر نفسه</div><div class="help">تطلب من agent تحسين أو ميزة بالمكتب بالمحادثة، هو يعدّل كود التطبيق، وانت تشوف التغييرات وتطبّقها بضغطة. وإذا صار شي، ترجع لأي نسخة سابقة.</div></div>
+      <div class="row"><label class="sr" for="sdAgent">مين يطوّر المكتب</label><select id="sdAgent" data-set="selfDevAgent">${S.agents.map((a) => `<option value="${esc(a.id)}" ${(st.selfDevAgent || 'assistant') === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
+        <button class="btn ${S.selfDevReady && st.selfDevOn ? '' : 'dark'}" data-act="selfDevSetup">${S.selfDevReady && st.selfDevOn ? 'حدّث الكود' : 'فعّل وجهّز'}</button>
+        ${S.selfDevReady && st.selfDevOn ? `<span class="pill st-done">مفعّل</span><button class="btn sm" data-act="selfDevOff">وقّف</button>` : ''}</div>
+      ${S.selfDevReady && st.selfDevOn ? `<div class="help">احجي ويا ${esc((agent(st.selfDevAgent || 'assistant') || {}).name || '')} واطلب شي مثل: "ضيف زر بالمكتب يسوي كذا". من يخلص يطلعلك تنبيه "تحديث للمكتب جاهز".</div>` : '<div class="help">يحتاج Git على حاسبتك. والنشر للمستودع يحتاج تسجيل دخول GitHub (gh auth login)، وبدونه التحديث ينطبق بس على هاي الحاسبة.</div>'}
+      <div class="row"><button class="btn sm" data-act="loadVersions">النسخ المنصّبة</button>${v ? `<span class="help">الشغّالة هسه: ${esc(v.running)}</span>` : ''}</div>
+      ${v ? `<div class="vers">${v.versions.map((x) => `<div class="row ver"><span class="mono">${esc(x)}</span>${x === v.running ? '<span class="pill st-done">شغّالة</span>' : `<button class="btn sm" data-act="useVersion" data-v="${esc(x)}">ارجع لها</button>`}</div>`).join('')}<div class="row ver"><span class="mono">${esc(v.shell)}</span><span class="muted" style="font-size:12px">النسخة المنصّبة الأصلية</span>${v.running === v.shell ? '<span class="pill st-done">شغّالة</span>' : '<button class="btn sm" data-act="useVersion" data-v="shell">ارجع لها</button>'}</div></div>` : ''}
+    </div>`;
+  }
+  function selfDevBanner() {
+    const p = S.selfDevPending; if (!p) return '';
+    return `<div class="banner sd-banner"><span><b>تحديث للمكتب جاهز</b> من ${esc((agent(p.by) || {}).name || 'agent')}: ${esc(p.desc)}</span><span class="row"><button class="btn sm" data-act="selfDevOpen">شوف التغييرات</button><button class="btn sm dark" data-act="selfDevApply">طبّق</button></span></div>`;
+  }
   function keysSection() {
     const st = S.settings, mode = st.keyMode || 'auto', keys = st.apiKeys || [];
     const km = ui.keyMsg;
@@ -988,6 +1017,13 @@
       case 'openLog': return act('openLog');
       case 'retryChat': return act('retryChat', { id });
       case 'openSearch': return openSearch();
+      case 'selfDevSetup': { ui.settingsMsg = { ok: true, text: 'دا أجهّز كود المكتب…' }; render(); ui.settingsMsg = await act('selfDevSetup'); return render(); }
+      case 'selfDevOff': await act('saveSettings', { settings: { selfDevOn: false } }); return;
+      case 'selfDevOpen': { ui.sdDiff = null; ui.sdResult = null; ui.modal = { type: 'selfdev' }; render(); ui.sdDiff = await act('selfDevDiff'); return render(); }
+      case 'selfDevApply': { if (!ui.modal || ui.modal.type !== 'selfdev') { ui.sdDiff = { files: [] }; ui.modal = { type: 'selfdev' }; } ui.sdBusy = true; ui.sdResult = null; render(); ui.sdResult = await act('selfDevApply'); ui.sdBusy = false; return render(); }
+      case 'selfDevDiscard': { if (!confirm('ترفض التحديث وترجّع كود المكتب مثل ما كان؟')) return; const r = await act('selfDevDiscard'); ui.modal = null; render(); if (r && !r.ok) alert(r.text); return; }
+      case 'loadVersions': ui.versions = await act('versions'); return render();
+      case 'useVersion': { if (!confirm('ترجع لهالنسخة؟ لازم تعيد تشغيل المكتب بعدها.')) return; await act('useVersion', { v: b.dataset.v }); ui.versions = await act('versions'); return render(); }
       case 'kbNew': ui.kbEdit = { title: '', body: '', tags: [], scope: 'all', mode: 'always', pinned: false }; ui.modal = { type: 'kb' }; render(); setTimeout(() => { const el = document.getElementById('kbT'); if (el) el.focus(); }, 0); return;
       case 'kbEdit': { const e = S.kb.entries.find((x) => x.id === id); if (e) { ui.kbEdit = JSON.parse(JSON.stringify(e)); ui.modal = { type: 'kb' }; render(); } return; }
       case 'kbDelete': if (confirm('تحذف هالمعلومة؟')) { await act('kbDelete', { id }); ui.modal = null; ui.kbEdit = null; render(); } return;

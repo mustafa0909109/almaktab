@@ -72,7 +72,7 @@ if (UPD) UPD.onChange = () => { if (!sendTimer) sendTimer = setTimeout(() => { s
 function snapshot() {
   const k = onKey();
   const settings = { ...state.settings, apiKeys: (state.settings.apiKeys || []).map(({ enc: _e, ...r }) => ({ ...r, exhausted: r.exhaustedUntil > now() })) };
-  return { ...state, settings, authNow: k ? { key: k.name, until: auth().limitUntil, mode: state.settings.keyMode || 'auto' } : null, hotkeyActive: typeof hotkeyOn !== 'undefined' ? hotkeyOn : null, kbStats: state.kb ? kbStats() : [], hasVoiceKey: (state.settings.apiKeys || []).some((x) => x.provider === 'groq' || x.provider === 'openai'), running: [...procs.keys()], exeFound: !!resolveClaude(state.settings.claudePath), app: UPD ? { version: UPD.version, update: UPD.status } : { version: app.getVersion(), update: { state: 'idle' } } };
+  return { ...state, settings, authNow: k ? { key: k.name, until: auth().limitUntil, mode: state.settings.keyMode || 'auto' } : null, hotkeyActive: typeof hotkeyOn !== 'undefined' ? hotkeyOn : null, kbStats: state.kb ? kbStats() : [], selfDevReady: selfDevReady(), hasVoiceKey: (state.settings.apiKeys || []).some((x) => x.provider === 'groq' || x.provider === 'openai'), running: [...procs.keys()], exeFound: !!resolveClaude(state.settings.claudePath), app: UPD ? { version: UPD.version, update: UPD.status } : { version: app.getVersion(), update: { state: 'idle' } } };
 }
 function push() {
   if (!win || win.isDestroyed()) return;
@@ -231,7 +231,7 @@ function git(args, cwd) {
 const wsCache = new Map();
 function slug(x) { return String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(-40) || 'repo'; }
 function attachDir(agId) { const d = path.join(app.getPath('userData'), 'attachments', agId); fs.mkdirSync(d, { recursive: true }); return d; }
-function addDirsFor(ag) { return [attachDir(ag.id), ...kbDirsFor(ag), ...((ag.extraDirs || []).filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }))]; }
+function addDirsFor(ag) { return [attachDir(ag.id), ...kbDirsFor(ag), ...(isSelfDevAgent(ag) ? [selfDevDir()] : []), ...((ag.extraDirs || []).filter((d) => { try { return fs.statSync(d).isDirectory(); } catch { return false; } }))]; }
 function filesNote(files) { return files && files.length ? '\n\n[ملفات مرفقة، اقراها من هالمسارات]\n' + files.map((f) => '- ' + f.path).join('\n') : ''; }
 async function prepareWorkspace(ag, fast) {
   const key = ag.id + '|' + JSON.stringify(ag.workspace);
@@ -286,6 +286,7 @@ function instructions(ag, wsInfo) {
     `إذا احتجت قرار أو موافقة، اكتب سؤالك بوضوح وخلّي آخر سطر بردك بالضبط: ${WAIT_MARK}`,
     'ردودك بالعربي ومختصرة. بنهاية الشغل اكتب ملخص قصير لشنو سويت ووين الملفات.',
     kbForAgent(ag),
+    selfDevBlock(ag),
     ''
   ].filter(Boolean).join('\n');
 }
@@ -406,6 +407,7 @@ function onTaskEvent(t, ev) {
       event(`${ag.name} يسألك بـ "${t.title}"`, ag.id); notify(ag.name, 'عنده سؤال إلك');
     } else {
       res = extractLearn(res, t.agentId);
+      res = extractSelfDev(res, t.agentId);
       t.status = 'done'; t.result = res; t.doneAt = now();
       if (t.todos) t.todos = t.todos.map((x) => ({ ...x, status: 'completed' }));
       event(`${ag.name} خلص: ${t.title}`, ag.id); notify(ag.name, 'خلص: ' + t.title);
@@ -506,7 +508,7 @@ function onChatEvent(ag, ev, cp) {
   } else if (ev.type === 'assistant' && ev.message) {
     for (const c of ev.message.content || []) {
       if (c.type === 'text' && c.text.trim()) {
-        const txt = extractLearn(c.text.replace(WAIT_MARK, '').trim(), ag.id);
+        const txt = extractSelfDev(extractLearn(c.text.replace(WAIT_MARK, '').trim(), ag.id), ag.id);
         if (!endStream(ag, txt)) ag.chat.messages.push({ role: 'agent', text: txt, ts: now() });
         cp.lastText = txt;
       } else if (c.type === 'tool_use' && c.name !== 'TodoWrite') {
@@ -517,7 +519,7 @@ function onChatEvent(ag, ev, cp) {
   } else if (ev.type === 'result') {
     endStream(ag);
     ag.chat.sessionId = ev.session_id || ag.chat.sessionId; addUsage(ev.usage);
-    const res = String(ev.result || '').replace(WAIT_MARK, '').replace(LEARN_RE, '').trim();
+    const res = extractSelfDev(String(ev.result || '').replace(WAIT_MARK, '').replace(LEARN_RE, '').trim(), ag.id);
     checkLogin(res, ev.is_error);
     clearTimeout(cp.watchdog);
     if (isLimitText(res) && (cp.limitRetry || 0) < 3) {
@@ -761,6 +763,19 @@ const actions = {
   },
   setKeyMode: ({ mode }) => { state.settings.keyMode = mode; for (const id of [...chatProcs.keys()]) killChat(id); changed(); },
   backToSub: () => { auth().limitUntil = 0; auth().keyId = null; for (const id of [...chatProcs.keys()]) killChat(id); event('رجع يشتغل على اشتراك Claude'); changed(); },
+  selfDevSetup: () => selfDevSetup(),
+  selfDevApply: () => selfDevApply(),
+  selfDevDiscard: () => selfDevDiscard(),
+  selfDevDiff: async () => {
+    if (!selfDevReady()) return { files: [] };
+    const d = selfDevDir();
+    let txt = await git(['diff', '--no-color'], d).catch(() => '');
+    const un = (await git(['ls-files', '--others', '--exclude-standard'], d).catch(() => '')).split('\n').filter(Boolean);
+    for (const f of un.slice(0, 20)) { try { txt += `\ndiff --git a/${f} b/${f}\nnew file mode 100644\n` + fs.readFileSync(path.join(d, f), 'utf8').split('\n').map((l) => '+' + l).join('\n'); } catch {} }
+    return { git: true, files: parseDiff(txt) };
+  },
+  versions: () => installedVersions(),
+  useVersion: ({ v }) => useVersion(v),
   kbSave: ({ entry }) => {
     const kb = ensureKb();
     const e = { id: entry.id || uid(), title: String(entry.title || '').trim().slice(0, 120) || 'بدون عنوان', body: String(entry.body || '').trim(), tags: (entry.tags || []).map((x) => String(x).trim()).filter(Boolean).slice(0, 8), scope: entry.scope === 'all' || !Array.isArray(entry.scope) || !entry.scope.length ? 'all' : entry.scope, mode: entry.mode === 'ref' ? 'ref' : 'always', pinned: !!entry.pinned, source: entry.source || 'manual', updatedAt: now() };
@@ -977,6 +992,117 @@ function setAppMenu() {
 }
 
 
+
+
+// ================= المكتب يطوّر نفسه =================
+const SELF_REPO = 'https://github.com/mustafa0909109/almaktab';
+const SELF_MARK_RE = /^\s*\[تحديث_المكتب_جاهز\]\s*(.*)$/m;
+function selfDevDir() { return path.join(app.getPath('userData'), 'selfdev', 'almaktab'); }
+function selfDevReady() { return fs.existsSync(path.join(selfDevDir(), '.git')) && fs.existsSync(path.join(selfDevDir(), 'src', 'main.js')); }
+function isSelfDevAgent(ag) { return ag && state.settings.selfDevOn && (state.settings.selfDevAgent || 'assistant') === ag.id && selfDevReady(); }
+function selfDevBlock(ag) {
+  if (!isSelfDevAgent(ag)) return '';
+  const d = selfDevDir();
+  return [
+    '[تطوير تطبيق المكتب]',
+    `انت مسؤول كذلك عن تطوير تطبيق "المكتب" نفسه (هذا التطبيق اللي تشتغل داخله). كوده بالفولدر: ${d}`,
+    'تركيبه: src/boot.js نقطة البداية (لا تغيّره، النسخ المنصّبة ما تاخذ تعديلاته). src/main.js منطق التطبيق (Electron، العمليات، تشغيل Claude Code، الحفظ). src/claude.js تشغيل Claude Code. src/preload.js الجسر للواجهة. src/renderer/app.js الواجهة (JavaScript عادي بدون مكتبات، تنرسم بـ innerHTML)، src/renderer/styles.css التصميم، src/renderer/index.html.',
+    'القواعد: الواجهة عربية من اليمين لليسار بخط Cairo. لا تضيف مكتبات npm (التحديث ينقل ملفات src بس). لا تلمس فولدر updates ولا package.json ولا boot.js، التطبيق يرفع الإصدار وينشر بنفسه. خلي التغيير صغير ومركّز على المطلوب، وحافظ على الميزات الموجودة. تأكد إن كل ملف JS سليم بعد التعديل.',
+    'إذا طلب منك صاحب المكتب تعديل على التطبيق: عدّل الملفات بهذا الفولدر، وبعدها اكتب بآخر ردك سطر مستقل بالضبط: [تحديث_المكتب_جاهز] وصف قصير بالعربي لشنو تغيّر. بعدها صاحب المكتب يشوف التغييرات ويضغط "طبّق". لا تسوي commit ولا push بنفسك.'
+  ].join('\n');
+}
+function extractSelfDev(text, agentId) {
+  if (!text || !SELF_MARK_RE.test(text)) return text;
+  const m = SELF_MARK_RE.exec(text);
+  state.selfDevPending = { by: agentId, desc: (m[1] || '').trim().slice(0, 300) || 'تحسينات على المكتب', at: now() };
+  event(`${(agentById(agentId) || {}).name || 'agent'} جهّز تحديث للمكتب: ${state.selfDevPending.desc}`, agentId);
+  notify('تحديث للمكتب جاهز', state.selfDevPending.desc);
+  return text.replace(SELF_MARK_RE, '').trim();
+}
+async function selfDevSetup() {
+  const d = selfDevDir();
+  try {
+    if (!fs.existsSync(path.join(d, '.git'))) { fs.mkdirSync(path.dirname(d), { recursive: true }); await git(['clone', SELF_REPO, d]); }
+    else await git(['pull', '--rebase', '--autostash'], d);
+    state.settings.selfDevOn = true; changed();
+    for (const id of [...chatProcs.keys()]) killChat(id);
+    return { ok: true, text: 'جاهز. الكود بـ ' + d };
+  } catch (e) { return { ok: false, text: 'ما گدرت أنزّل كود المكتب: ' + e.message + '. تأكد إن Git منصّب.' }; }
+}
+function checkJs(file) {
+  const vm = require('vm');
+  try { new vm.Script(fs.readFileSync(file, 'utf8'), { filename: file }); return null; } catch (e) { return path.basename(file) + ': ' + e.message; }
+}
+function walkFiles(dir) { const out = []; for (const n of fs.readdirSync(dir)) { const f = path.join(dir, n); if (fs.statSync(f).isDirectory()) out.push(...walkFiles(f)); else out.push(f); } return out; }
+function bumpPatch(v) { const p = String(v || '0.0.0').split('.').map(Number); p[2] = (p[2] || 0) + 1; return p.join('.'); }
+async function selfDevApply() {
+  const d = selfDevDir(); const lines = []; const add = (ok, text) => lines.push({ ok, text });
+  if (!selfDevReady()) return { ok: false, lines: [{ ok: false, text: 'كود المكتب مو منزّل. اضغط "جهّز" أول.' }] };
+  const status = (await git(['status', '--porcelain'], d).catch(() => '')).trim();
+  if (!status) return { ok: false, lines: [{ ok: false, text: 'ماكو تغييرات بالكود حتى أطبّقها.' }] };
+  // 1) فحص
+  const src = path.join(d, 'src');
+  const errs = walkFiles(src).filter((f) => f.endsWith('.js')).map(checkJs).filter(Boolean);
+  if (errs.length) return { ok: false, lines: [{ ok: false, text: 'بالكود أخطاء، ما طبّقته:\n' + errs.join('\n') }] };
+  if (/src\/boot\.js/.test(status)) add(false, 'انتبه: boot.js تغيّر، وتعديله ما يوصل للنسخ المنصّبة.');
+  add(true, 'فحصت كل ملفات JS وكلها سليمة');
+  // 2) نجيب آخر نسخة من المستودع
+  try { await git(['pull', '--rebase', '--autostash'], d); add(true, 'جبت آخر نسخة من المستودع'); }
+  catch (e) { add(false, 'ما گدرت أدمج ويا آخر نسخة بالمستودع: ' + e.message.split('\n')[0]); return { ok: false, lines }; }
+  // 3) رقم الإصدار
+  const pkgF = path.join(d, 'package.json');
+  const pkg = JSON.parse(fs.readFileSync(pkgF, 'utf8'));
+  let latest = pkg.version; try { latest = JSON.parse(fs.readFileSync(path.join(d, 'updates', 'latest.json'), 'utf8')).version || latest; } catch {}
+  const cur = (global.__almaktab && global.__almaktab.updater && global.__almaktab.updater.version) || app.getVersion();
+  const base = [latest, pkg.version, cur].sort((a, b) => vcmp(b, a))[0];
+  const ver = bumpPatch(base);
+  pkg.version = ver; fs.writeFileSync(pkgF, JSON.stringify(pkg, null, 2));
+  // 4) نبني ملف التحديث
+  const files = {};
+  for (const f of walkFiles(src)) files[path.relative(src, f).split(path.sep).join('/')] = fs.readFileSync(f).toString('base64');
+  const desc = (state.selfDevPending && state.selfDevPending.desc) || 'تحسينات من المساعد';
+  const minShell = '0.1.3';
+  fs.mkdirSync(path.join(d, 'updates'), { recursive: true });
+  fs.writeFileSync(path.join(d, 'updates', 'almaktab-bundle.json'), JSON.stringify({ version: ver, minShell, files }));
+  fs.writeFileSync(path.join(d, 'updates', 'latest.json'), JSON.stringify({ version: ver, minShell, file: 'almaktab-bundle.json', notes: desc }, null, 2));
+  // 5) نطبّقه على هاي الحاسبة
+  const root = path.join(app.getPath('userData'), 'app-update'); const dir = path.join(root, ver);
+  fs.rmSync(dir, { recursive: true, force: true });
+  for (const [rel, b64] of Object.entries(files)) { const f = path.join(dir, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, Buffer.from(b64, 'base64')); }
+  fs.writeFileSync(path.join(root, 'current.json'), JSON.stringify({ version: ver, at: now(), local: true }));
+  add(true, `جهّزت الإصدار ${ver} على حاسبتك`);
+  // 6) ننشره بالمستودع
+  try {
+    await git(['add', '-A'], d);
+    await git(['-c', 'user.name=Almaktab', '-c', 'user.email=almaktab@users.noreply.github.com', 'commit', '-m', `${ver}: ${desc}`], d);
+    await git(['push', 'origin', 'HEAD'], d);
+    add(true, 'نشرته على المستودع، فيوصل لأي حاسبة ثانية بيها المكتب');
+  } catch (e) { add(false, 'انطبّق على حاسبتك، بس ما انرفع للمستودع: ' + e.message.split('\n')[0] + '. سجّل دخول Git (gh auth login) حتى ينرفع.'); }
+  state.selfDevPending = null;
+  if (UPD) UPD.set({ state: 'ready', version: ver, notes: desc });
+  event(`تحديث المكتب ${ver} جاهز: ${desc}`); changed();
+  return { ok: true, version: ver, lines };
+}
+async function selfDevDiscard() {
+  const d = selfDevDir();
+  try { await git(['checkout', '--', '.'], d); await git(['clean', '-fd', 'src'], d); state.selfDevPending = null; changed(); return { ok: true, text: 'رجّعت كود المكتب مثل ما كان' }; }
+  catch (e) { return { ok: false, text: e.message }; }
+}
+function installedVersions() {
+  const root = path.join(app.getPath('userData'), 'app-update');
+  let cur = null; try { cur = JSON.parse(fs.readFileSync(path.join(root, 'current.json'), 'utf8')).version; } catch {}
+  let vs = []; try { vs = fs.readdirSync(root).filter((n) => /^\d+\.\d+\.\d+$/.test(n) && fs.existsSync(path.join(root, n, 'main.js'))); } catch {}
+  vs.sort((a, b) => vcmp(b, a));
+  return { current: cur, running: UPD ? UPD.version : app.getVersion(), shell: UPD ? UPD.shellVersion : app.getVersion(), versions: vs.slice(0, 12) };
+}
+function useVersion(v) {
+  const root = path.join(app.getPath('userData'), 'app-update');
+  if (v === 'shell') { try { fs.rmSync(path.join(root, 'current.json'), { force: true }); } catch {} }
+  else if (fs.existsSync(path.join(root, v, 'main.js'))) fs.writeFileSync(path.join(root, 'current.json'), JSON.stringify({ version: v, at: now(), pinned: true }));
+  else return { ok: false };
+  if (UPD) UPD.set({ state: 'ready', version: v === 'shell' ? (UPD.shellVersion || '') : v });
+  return { ok: true };
+}
 
 // ================= المعرفة المشتركة (قاعدة معرفة) =================
 const LEARN_RE = /^\s*\[احفظ_معرفة\]\s*(.+?)\s*::\s*([\s\S]+?)\s*$/gm;
