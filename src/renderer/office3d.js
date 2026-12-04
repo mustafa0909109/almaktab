@@ -20,6 +20,18 @@
 
   let wrap, labels, canvas, renderer, scene, camera, ray, resizeObs;
   let running = false, lastT = 0, failed = false;
+  // أداء: نقيس سرعة الرسم ونخفف الجودة وحدها إذا الحاسبة تتعب
+  let visible = true, frameNo = 0, slowFrames = 0, quality = 'high', size = { w: 0, h: 0 }, io = null;
+  const QUAL = { high: { ratio: 1.5, shadows: true, fps: 30 }, mid: { ratio: 1, shadows: true, fps: 24 }, low: { ratio: 0.85, shadows: false, fps: 20 } };
+  function setQuality(q) {
+    if (!QUAL[q] || q === quality || !renderer) return;
+    quality = q; const Q = QUAL[q];
+    renderer.setPixelRatio(Math.min(Q.ratio, window.devicePixelRatio || 1));
+    renderer.shadowMap.enabled = Q.shadows;
+    scene.traverse((o) => { if (o.material) { const ms = Array.isArray(o.material) ? o.material : [o.material]; ms.forEach((m) => (m.needsUpdate = true)); } });
+    renderer.shadowMap.needsUpdate = true;
+    size = { w: 0, h: 0 }; resize();
+  }
   const people = new Map(), desks = new Map(), mats = new Map();
   const cam = { az: HOME.az, pol: HOME.pol, dist: HOME.dist, taz: HOME.az, tpol: HOME.pol, tdist: HOME.dist };
   const decor = { steam: [], leds: [], clockH: null, clockM: null, board: null, boardKey: '', redraw: [] };
@@ -450,16 +462,21 @@
         p.path = route(from, goal); p.home = goal;
       } else p.home = goal;
 
-      const tag = p.label.querySelector('.o3-tag');
-      tag.querySelector('span').textContent = a.name;
-      const ic = tag.querySelector('i');
-      if (a.avatar) { ic.style.backgroundImage = 'url("' + String(a.avatar).replace(/["\\\n]/g, '') + '")'; ic.style.backgroundColor = ''; }
-      else { ic.style.backgroundImage = ''; ic.style.backgroundColor = (SHIRT[a.color] || SHIRT.gray)[0]; }
-      tag.setAttribute('aria-label', a.name + (a.bubble ? ' — ' + a.bubble : ''));
-      p.label.title = a.name + (a.title ? ' — ' + a.title : '');
-      const b = p.label.querySelector('.o3-bubble');
-      b.textContent = a.bubble || ''; b.style.display = a.bubble ? '' : 'none';
-      p.label.className = 'o3-label ps-' + a.status;
+      // نكتب على الصفحة بس إذا شي تغيّر
+      const sig = [a.name, a.bubble, a.status, a.title, a.avatar ? a.avatar.length : 0, a.color].join('|');
+      if (p.sig !== sig) {
+        p.sig = sig; p.labelDirty = true;
+        const tag = p.label.querySelector('.o3-tag');
+        tag.querySelector('span').textContent = a.name;
+        const ic = tag.querySelector('i');
+        if (a.avatar) { ic.style.backgroundImage = 'url("' + String(a.avatar).replace(/["\\\n]/g, '') + '")'; ic.style.backgroundColor = ''; }
+        else { ic.style.backgroundImage = ''; ic.style.backgroundColor = (SHIRT[a.color] || SHIRT.gray)[0]; }
+        tag.setAttribute('aria-label', a.name + (a.bubble ? ' — ' + a.bubble : ''));
+        p.label.title = a.name + (a.title ? ' — ' + a.title : '');
+        const b = p.label.querySelector('.o3-bubble');
+        b.textContent = a.bubble || ''; b.style.display = a.bubble ? '' : 'none';
+        p.label.className = 'o3-label ps-' + a.status;
+      }
     });
     for (const id of [...people.keys()]) if (!seen.has(id)) remove(id);
     const counts = [list.filter((a) => a.status === 'running' || a.status === 'chat').length, list.filter((a) => a.status === 'waiting' || a.status === 'error').length, list.filter((a) => a.status === 'idle').length];
@@ -540,7 +557,7 @@
   const v = () => new T.Vector3();
   let tmp;
   function placeLabels() {
-    const w = wrap.clientWidth, h = wrap.clientHeight, shown = [];
+    const w = size.w || wrap.clientWidth, h = size.h || wrap.clientHeight, shown = [];
     for (const p of people.values()) {
       p.head.getWorldPosition(tmp); tmp.y += 0.55;
       const dist = camera.position.distanceTo(tmp);
@@ -549,7 +566,7 @@
       const off = tmp.z > 1 || x < -60 || x > w + 60 || y < -20 || y > h + 60;
       p.label.style.visibility = off ? 'hidden' : '';
       p.label.style.zIndex = String(1000 - Math.round(dist * 10) + (p.status === 'waiting' ? 500 : 0));
-      if (!off) shown.push({ el: p.label, x, y, w: p.label.offsetWidth, h: p.label.offsetHeight });
+      if (!off) { if (!p.lw || p.labelDirty) { p.lw = p.label.offsetWidth; p.lh = p.label.offsetHeight; p.labelDirty = false; } shown.push({ el: p.label, x, y, w: p.lw, h: p.lh }); }
     }
     // الأسماء المتراكبة نرفعها فوك بعض حتى تنقرا كلها
     shown.sort((a, b) => b.y - a.y);
@@ -580,10 +597,15 @@
 
   function frame(ms) {
     if (!wrap.isConnected) { running = false; return; }
+    if (!visible || document.hidden) { running = false; return; } // المشهد مو ظاهر: نوقف الرسم
     requestAnimationFrame(frame);
-    if (ms - lastT < 30) return; // حوالي ٣٠ إطار بالثانية يكفي ويريّح الحاسبة
+    if (ms - lastT < 1000 / QUAL[quality].fps - 2) return;
     const dt = Math.min(0.25, (ms - lastT) / 1000), t = ms / 1000;
     lastT = ms;
+    const t0 = performance.now();
+    frameNo++;
+    // الظلال ما تتحدث كل إطار، كل ٦ إطارات تكفي
+    if (renderer.shadowMap.enabled) renderer.shadowMap.needsUpdate = frameNo % 6 === 0;
     const now = new Date(), min = now.getMinutes() + now.getSeconds() / 60;
     decor.clockM.rotation.z = -(min / 60) * Math.PI * 2;
     decor.clockH.rotation.z = -(((now.getHours() % 12) + min / 60) / 12) * Math.PI * 2;
@@ -594,11 +616,16 @@
     placeCamera(dt);
     renderer.render(scene, camera);
     placeLabels();
+    const cost = performance.now() - t0;
+    if (cost > 28) slowFrames++; else if (slowFrames > 0) slowFrames -= 0.25;
+    if (slowFrames > 40) { slowFrames = 0; setQuality(quality === 'high' ? 'mid' : 'low'); }
   }
 
   function resize() {
     if (!wrap.isConnected || !wrap.clientWidth) return;
     const w = wrap.clientWidth, h = Math.round(Math.max(420, Math.min(760, w * 0.64)));
+    if (w === size.w && h === size.h) return;
+    size = { w, h };
     wrap.style.height = h + 'px';
     renderer.setSize(w, h, false);
     camera.aspect = w / h; camera.updateProjectionMatrix();
@@ -645,14 +672,14 @@
     wrap.innerHTML = '<canvas aria-label="مشهد المكتب"></canvas><div class="o3-labels"></div><div class="o3-hint">اسحب حتى تدوّر · العجلة للتقريب</div><button type="button" class="o3-reset">رجّع الكاميرا</button>';
     canvas = wrap.querySelector('canvas'); labels = wrap.querySelector('.o3-labels');
     renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true });
-    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-    renderer.shadowMap.enabled = true; renderer.shadowMap.type = T.PCFSoftShadowMap;
+    renderer.setPixelRatio(Math.min(QUAL.high.ratio, window.devicePixelRatio || 1));
+    renderer.shadowMap.enabled = true; renderer.shadowMap.type = T.PCFShadowMap; renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = true;
     scene = new T.Scene();
     camera = new T.PerspectiveCamera(36, 1.7, 0.5, 120);
     ray = new T.Raycaster(); tmp = v();
     scene.add(new T.HemisphereLight('#FFF8EC', '#B39A7C', 1.9));
     const sun = new T.DirectionalLight('#FFEBC9', 1.7);
-    sun.position.set(7, 17, 11); sun.castShadow = true; sun.shadow.mapSize.set(3072, 3072);
+    sun.position.set(7, 17, 11); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
     Object.assign(sun.shadow.camera, { left: -22, right: 22, top: 17, bottom: -17, near: 1, far: 55 });
     sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03; sun.shadow.radius = 4;
     scene.add(sun);
@@ -660,22 +687,28 @@
     controls();
     canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); failed = true; onFail(); });
     resizeObs = new ResizeObserver(() => resize());
+    io = new IntersectionObserver((es) => { visible = es.some((e) => e.isIntersecting); if (visible && !running && wrap.isConnected) { running = true; lastT = performance.now(); requestAnimationFrame(frame); } }, { threshold: 0.05 });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && visible && !running && wrap && wrap.isConnected) { running = true; lastT = performance.now(); requestAnimationFrame(frame); } });
+    try { const q = localStorage.getItem('o3q'); if (q && QUAL[q]) quality = q === 'high' ? 'high' : quality; } catch {}
   }
 
   window.Office3D = {
+    setQuality(q) { try { localStorage.setItem('o3q', q); } catch {} setQuality(q); },
+    get quality() { return quality; },
     // يرجّع false إذا الحاسبة ما تدعم 3D
     mount(slot, onFail) {
       if (failed || !T) return false;
       try { if (!renderer) init(onFail); } catch (e) { console.error('3D', e); failed = true; return false; }
       slot.appendChild(wrap);
       resizeObs.disconnect(); resizeObs.observe(slot);
+      io.disconnect(); io.observe(wrap); size = { w: 0, h: 0 };
       return true;
     },
     update(list) {
       if (!renderer || failed || !wrap.isConnected) return;
       sync(list);
       resize();
-      if (!running) { running = true; lastT = performance.now(); requestAnimationFrame(frame); }
+      if (!running && visible && !document.hidden) { running = true; lastT = performance.now(); requestAnimationFrame(frame); }
     }
   };
 })();

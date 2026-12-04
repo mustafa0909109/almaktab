@@ -38,9 +38,21 @@ function defaultState() {
   };
 }
 
+// تنظيف البيانات القديمة حتى يبقى التطبيق خفيف
+function pruneState() {
+  if (!state || !Array.isArray(state.tasks)) return;
+  const done = state.tasks.filter((t) => t.status === 'done').sort((a, b) => (b.doneAt || b.createdAt || 0) - (a.doneAt || a.createdAt || 0));
+  const keep = new Set(done.slice(0, 300).map((t) => t.id));
+  const chainTasks = new Set((state.chains || []).flatMap((c) => c.steps.map((x) => x.taskId)).filter(Boolean));
+  state.tasks = state.tasks.filter((t) => t.status !== 'done' || keep.has(t.id) || chainTasks.has(t.id));
+  for (const t of state.tasks) if (t.log && t.log.length > 300) t.log = t.log.slice(-300);
+  for (const a of state.agents || []) if (a.chat && a.chat.messages && a.chat.messages.length > 400) a.chat.messages = a.chat.messages.slice(-400);
+  if (state.events && state.events.length > 150) state.events = state.events.slice(0, 150);
+}
 function load() {
   dataFile = path.join(app.getPath('userData'), 'almaktab.json');
   try { state = JSON.parse(fs.readFileSync(dataFile, 'utf8')); } catch { state = defaultState(); }
+  pruneState();
   // أي شي كان يشتغل من قبل لا يتسكر التطبيق: يرجع يكمل وحده
   state.updateWhenIdle = false;
   for (const t of state.tasks) {
@@ -59,24 +71,53 @@ function load() {
 let saveTimer = null, sendTimer = null;
 let resumeChats = [];
 let restarting = false;
+let saving = false, saveAgain = false;
+function saveNow() {
+  if (saving) { saveAgain = true; return; }
+  saving = true;
+  let data;
+  try { data = JSON.stringify(state); } catch (e) { saving = false; return; }
+  fs.promises.writeFile(dataFile + '.tmp', data).then(() => fs.promises.rename(dataFile + '.tmp', dataFile)).catch((e) => console.error('save', e)).finally(() => { saving = false; if (saveAgain) { saveAgain = false; saveNow(); } });
+}
 function changed() {
   if (typeof trayLater === 'function' && tray) trayLater();
   if (state && state.updateWhenIdle && !restarting) setTimeout(maybeIdleUpdate, 0);
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try { fs.writeFileSync(dataFile + '.tmp', JSON.stringify(state)); fs.renameSync(dataFile + '.tmp', dataFile); } catch (e) { console.error(e); }
-  }, 400);
-  if (!sendTimer) sendTimer = setTimeout(() => { sendTimer = null; push(); }, 120);
+  // الحفظ للقرص بعد ما يهدأ الشغل، بدل كل ١٢٠ ملي ثانية
+  if (!saveTimer) saveTimer = setTimeout(() => { saveTimer = null; saveNow(); }, 1500);
+  if (!sendTimer) sendTimer = setTimeout(() => { sendTimer = null; push(); }, 150);
 }
 const UPD = (global.__almaktab && global.__almaktab.updater) || null;
 if (UPD) UPD.onChange = () => { if (!sendTimer) sendTimer = setTimeout(() => { sendTimer = null; push(); }, 120); };
+let exeCache = { at: 0, path: null, found: false };
+function exeFound() {
+  if (now() - exeCache.at > 30000 || exeCache.path !== state.settings.claudePath) exeCache = { at: now(), path: state.settings.claudePath, found: !!resolveClaude(state.settings.claudePath) };
+  return exeCache.found;
+}
+let kbStatsCache = { key: '', val: [] };
+function kbStatsCached() {
+  if (!state.kb) return [];
+  const key = (state.kb.ver || 0) + '|' + state.agents.map((a) => a.id).join(',');
+  if (kbStatsCache.key !== key) kbStatsCache = { key, val: kbStats() };
+  return kbStatsCache.val;
+}
+let sdCache = { at: 0, val: false };
+function selfDevReadyCached() { if (now() - sdCache.at > 10000) sdCache = { at: now(), val: selfDevReady() }; return sdCache.val; }
+const avatarKey = (a) => (a.avatar ? a.avatar.length + ':' + a.avatar.slice(-24) : '');
+let focusTaskId = null;
 function snapshot() {
   const k = onKey();
   const settings = { ...state.settings, apiKeys: (state.settings.apiKeys || []).map(({ enc: _e, ...r }) => ({ ...r, exhausted: r.exhaustedUntil > now() })) };
-  return { ...state, settings, authNow: k ? { key: k.name, until: auth().limitUntil, mode: state.settings.keyMode || 'auto' } : null, hotkeyActive: typeof hotkeyOn !== 'undefined' ? hotkeyOn : null, kbStats: state.kb ? kbStats() : [], selfDevReady: selfDevReady(), hasVoiceKey: (state.settings.apiKeys || []).some((x) => x.provider === 'groq' || x.provider === 'openai'), running: [...procs.keys()], exeFound: !!resolveClaude(state.settings.claudePath), app: UPD ? { version: UPD.version, update: UPD.status } : { version: app.getVersion(), update: { state: 'idle' } } };
+  // نرسل للواجهة نسخة خفيفة: بدون الصور الثقيلة، وآخر الرسائل والسجلات بس
+  const agents = state.agents.map((a) => ({ ...a, avatar: undefined, avatarKey: avatarKey(a), chat: { ...a.chat, messages: a.chat.messages.slice(-150), total: a.chat.messages.length } }));
+  const tasks = state.tasks.map((t) => (t.id === focusTaskId ? t : { ...t, log: (t.log || []).slice(-4), logCount: (t.log || []).length }));
+  return { ...state, agents, tasks, settings, authNow: k ? { key: k.name, until: auth().limitUntil, mode: state.settings.keyMode || 'auto' } : null, hotkeyActive: typeof hotkeyOn !== 'undefined' ? hotkeyOn : null, kbStats: kbStatsCached(), selfDevReady: selfDevReadyCached(), hasVoiceKey: (state.settings.apiKeys || []).some((x) => x.provider === 'groq' || x.provider === 'openai'), running: [...procs.keys()], exeFound: exeFound(), app: UPD ? { version: UPD.version, update: UPD.status } : { version: app.getVersion(), update: { state: 'idle' } } };
 }
+let pushPending = false;
 function push() {
   if (!win || win.isDestroyed()) return;
+  // النافذة مخفية أو مصغّرة: لا نرسم شي، ونحدّث أول ما ترجع
+  if (!win.isVisible() || win.isMinimized()) { pushPending = true; return; }
+  pushPending = false;
   win.webContents.send('state', snapshot());
 }
 
@@ -317,7 +358,7 @@ async function start(t, message, bypassOnce) {
   if (!ag) { t.status = 'error'; t.error = 'الـ agent انحذف'; return changed(); }
   const exe = resolveClaude(state.settings.claudePath);
   if (!exe) { t.status = 'error'; t.error = 'ما لگيت Claude Code. افتح الإعدادات وحدد مكانه.'; return changed(); }
-  t.status = 'running'; t.error = null; t.startedAt = t.startedAt || now(); t.pendingMessage = null; t.pendingBypass = false; t.waitReason = null; t.denials = [];
+  t.status = 'running'; t.error = null; t.startedAt = t.startedAt || now(); t.lastEventAt = now(); t.pendingMessage = null; t.pendingBypass = false; t.waitReason = null; t.denials = [];
   changed();
   let wsInfo;
   const wsAgent = !reviewing && t.workspace ? { ...ag, id: ag.id + '-' + (t.workspace.type === 'cloud' ? slug(t.workspace.repo) : 'x'), workspace: { ...ag.workspace, ...t.workspace } } : ag;
@@ -387,6 +428,7 @@ function addUsage(u) {
 }
 
 function onTaskEvent(t, ev) {
+  t.lastEventAt = now();
   const reviewing = R.isReviewing(t);
   const ag = agentById(R.activeAgentId(t)) || { id: null, name: 'agent محذوف', chat: { messages: [] } };
   if (ev.type === 'system' && ev.subtype === 'init') {
@@ -774,9 +816,11 @@ const actions = {
   finishTask: ({ id }) => { const t = taskById(id); if (!t) return; t.status = 'done'; t.doneAt = now(); R.finish(t); releaseMark(t); changed(); afterTask(t); },
   reopenTask: ({ id }) => { const t = taskById(id); if (t) { t.status = 'new'; changed(); } },
   deleteTask: ({ id }) => { const t = taskById(id); if (t) { stopTask(t); state.tasks = state.tasks.filter((x) => x.id !== id); changed(); } },
+  getAvatars: () => Object.fromEntries(state.agents.map((a) => [a.id, a.avatar || null])),
+  focusTask: ({ id }) => { focusTaskId = id || null; changed(); },
   saveAgent: ({ agent }) => {
     const i = state.agents.findIndex((a) => a.id === agent.id);
-    if (i >= 0) { state.agents[i] = { ...state.agents[i], ...agent, chat: state.agents[i].chat }; killChat(agent.id); } changed();
+    if (i >= 0) { const prev = state.agents[i]; const upd = { ...agent }; if (!('avatar' in agent) || agent.avatar === undefined) delete upd.avatar; delete upd.avatarKey; state.agents[i] = { ...prev, ...upd, chat: prev.chat }; killChat(agent.id); } changed();
   },
   addAgent: () => {
     const id = 'agent-' + uid();
@@ -931,7 +975,7 @@ const actions = {
     for (const s of c.steps) { const t = s.taskId && taskById(s.taskId); if (t && (t.status === 'running' || t.status === 'queued')) stopTask(t); }
     changed();
   },
-  saveSettings: ({ settings }) => { const { apiKeys: _k, ...rest } = settings || {}; state.settings = { ...state.settings, ...rest }; changed(); schedule(); },
+  saveSettings: ({ settings }) => { exeCache.at = 0; const { apiKeys: _k, ...rest } = settings || {}; state.settings = { ...state.settings, ...rest }; changed(); schedule(); },
   testClaude: () => new Promise((res) => claudeVersion(resolveClaude(state.settings.claudePath), (err, out) => res(err ? { ok: false, text: err } : { ok: true, text: out }))),
   pickClaude: async () => {
     const r = await dialog.showOpenDialog(win, { properties: ['openFile'] });
@@ -1462,6 +1506,7 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  for (const ev of ['show', 'restore', 'focus']) win.on(ev, () => { if (pushPending) push(); });
   win.on('close', (e) => {
     if (quitting || state.settings.keepInTray === false || !tray) return;
     e.preventDefault(); win.hide();

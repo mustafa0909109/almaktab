@@ -3,7 +3,7 @@
   'use strict';
   const api = window.office;
   let S = null; // الحالة من main
-  const ui = { diffs: {}, sched: { kind: 'now' }, search: '', attach: {}, qws: { type: 'default' }, opsMode: (function () { try { return localStorage.getItem('opsMode') || 'scene'; } catch { return 'scene'; } })(), pendingChain: null, chainVer: 0, view: 'ops', filter: 'all', drafts: {}, modal: null, chainId: null, stepId: null, settingsMsg: null, agentDraft: null };
+  const ui = { avatars: {}, avatarKeys: {}, diffs: {}, sched: { kind: 'now' }, search: '', attach: {}, qws: { type: 'default' }, opsMode: (function () { try { return localStorage.getItem('opsMode') || 'scene'; } catch { return 'scene'; } })(), pendingChain: null, chainVer: 0, view: 'ops', filter: 'all', drafts: {}, modal: null, chainId: null, stepId: null, settingsMsg: null, agentDraft: null };
 
   const $app = document.getElementById('app');
   const $modal = document.getElementById('modal-root');
@@ -45,7 +45,8 @@
   };
   function avatar(a, cls) {
     if (!a) return `<span class="me-tag">${esc(S.settings.ownerName || 'أنا')}</span>`;
-    if (a.avatar) return `<span class="av ${cls || ''}"><img src="${esc(a.avatar)}" alt=""></span>`;
+    const src = a.id && ui.avatars[a.id];
+    if (src) return `<span class="av ${cls || ''}"><img src="${esc(src)}" alt=""></span>`;
     return `<span class="av c-${esc(a.color || 'gray')} ${cls || ''}" aria-hidden="true">${esc(initials(a.name))}</span>`;
   }
   const whoName = (id) => (id === 'me' ? 'أنا' : (agent(id) || {}).name || 'محذوف');
@@ -90,12 +91,13 @@
     else if (status === 'error') bubble = 'صار خطأ!';
     else if (status === 'queued') bubble = 'بالدور…';
     else if (status === 'chat') bubble = 'يكتبلك…';
-    return { id: a.id, name: a.name, color: a.color, avatar: a.avatar, status, bubble, title: t ? t.title : '' };
+    return { id: a.id, name: a.name, color: a.color, avatar: ui.avatars[a.id] || null, status, bubble, title: t ? t.title : '' };
   }
   // إذا الحاسبة ما تدعم 3D نرجع للكروت (بدون ما نغيّر اختيارك المحفوظ)
+  function o3q() { try { return localStorage.getItem('o3q') || 'high'; } catch { return 'high'; } }
   function no3d() { ui.no3d = true; ui.opsMode = 'cards'; ui.forceRender = true; setTimeout(render, 0); }
   const Office = {
-    mount(slot) { if (!window.Office3D || !window.Office3D.mount(slot, no3d)) no3d(); },
+    mount(slot) { if (o3q() === 'off') { ui.opsMode = 'cards'; ui.forceRender = true; setTimeout(render, 0); return; } if (!window.Office3D || !window.Office3D.mount(slot, no3d)) no3d(); else if (window.Office3D.setQuality) window.Office3D.setQuality(o3q()); },
     update() { if (window.Office3D) window.Office3D.update(S.agents.map(sceneAgent)); }
   };
 
@@ -107,6 +109,8 @@
   }
   function render() {
     if (!S) return;
+    const wantFocus = ui.modal && ui.modal.type === 'task' ? ui.modal.id : null;
+    if (wantFocus !== ui.focusSent) { ui.focusSent = wantFocus; act('focusTask', { id: wantFocus }); }
     // لا تعيد الرسم وقائمة منسدلة مفتوحة، حتى ما تتسكر بوجهك
     const fe = document.activeElement;
     if (fe && fe.tagName === 'SELECT' && !ui.forceRender) { ui.pendingRender = true; return; }
@@ -256,7 +260,8 @@
     const talk = `<button class="btn" data-go="agent:${esc(a.id)}">حاجيه</button>`;
     if (status === 'running') {
       pill = STATUS.running;
-      body = `<div class="task-title">${esc(t.title)}</div>${stepsHtml(t)}${lastTool(t) ? `<div class="logline">${esc(lastTool(t))}</div>` : ''}`;
+      const idleMin = t.lastEventAt ? Math.floor((Date.now() - t.lastEventAt) / 60000) : 0;
+      body = `<div class="task-title">${esc(t.title)}</div>${stepsHtml(t)}${lastTool(t) ? `<div class="logline">${esc(lastTool(t))}</div>` : ''}${idleMin >= 10 ? `<div class="banner" style="padding:8px 12px"><span>ما بيه حركة من ${ar(idleMin)} دقيقة. إذا تحس علك، اضغط إيقاف وبعدها كمّل.</span></div>` : ''}`;
       btns = `<button class="btn" data-act="stopTask" data-id="${t.id}">إيقاف</button><button class="btn" data-act="openTask" data-id="${t.id}">التفاصيل</button>${talk}`;
     } else if (status === 'waiting') {
       pill = STATUS.waiting;
@@ -470,7 +475,7 @@
     return `<div class="split">
       <aside class="side">
         <div class="bigav">${avatar(a)}<button class="cam" data-act="pickAvatar" data-id="${esc(a.id)}" aria-label="غيّر الصورة">${icon.cam}</button></div>
-        ${a.avatar ? `<button class="btn sm" style="align-self:center" data-act="clearAvatar">شيل الصورة</button>` : ''}
+        ${a.avatarKey ? `<button class="btn sm" style="align-self:center" data-act="clearAvatar">شيل الصورة</button>` : ''}
         <label class="fld" for="adName">الاسم<input id="adName" class="inp" data-adf="name" value="${esc(d.name)}"></label>
         <label class="fld" for="adRole">الدور<input id="adRole" class="inp" data-adf="role" value="${esc(d.role)}"></label>
         <div class="fld">الموديل${seg('model', MODELS, d.model)}<div class="help">Opus أقوى للشغل الصعب بس يستهلك أكثر. Haiku أسرع وأخف للشغلات البسيطة.</div></div>
@@ -742,6 +747,7 @@
       <div style="border-top:1px solid var(--line2);padding-top:16px;display:flex;flex-direction:column;gap:12px">
         <div style="font-size:16px;font-weight:800">الشكل والتشغيل</div>
         <div class="fld">المظهر<div class="seg" style="grid-template-columns:repeat(3,minmax(0,1fr))">${[['system', 'حسب الوندوز'], ['light', 'فاتح'], ['dark', 'ليلي']].map(([v, l]) => `<button type="button" class="${(st.theme || 'system') === v ? 'on' : ''}" data-theme-set="${v}">${l}</button>`).join('')}</div></div>
+        <div class="fld">جودة المكتب 3D<div class="seg" style="grid-template-columns:repeat(4,minmax(0,1fr))">${[['high', 'عالية'], ['mid', 'متوسطة'], ['low', 'خفيفة'], ['off', 'بدون 3D (كروت)']].map(([v, l]) => `<button type="button" class="${o3q() === v ? 'on' : ''}" data-o3q="${v}">${l}</button>`).join('')}</div><span class="help">إذا الحاسبة تثكل أو تسخن، خليها خفيفة. والتطبيق يخففها وحده إذا حس الرسم بطيء.</span></div>
         <label class="check" for="sTray">من أسكّر النافذة يبقى شغّال بالخلفية (أيقونة جنب الساعة)<input id="sTray" type="checkbox" data-setb="keepInTray" ${st.keepInTray !== false ? 'checked' : ''}></label>
         <label class="check" for="sHot">اختصار Ctrl+Shift+Space يفتح تاسك سريع من أي مكان<input id="sHot" type="checkbox" data-setb="hotkeyOn" ${st.hotkeyOn !== false ? 'checked' : ''}></label>
         ${st.hotkeyOn !== false && !S.hotkeyActive ? '<div class="help" style="color:var(--amber)">الاختصار ماخذه برنامج ثاني، فما اشتغل.</div>' : ''}
@@ -914,6 +920,7 @@
     const kbs = t.closest('[data-kbscope]'); if (kbs && ui.kbEdit) { const v = kbs.dataset.kbscope; let sc = Array.isArray(ui.kbEdit.scope) ? ui.kbEdit.scope.slice() : []; if (v === 'all') sc = []; else sc = sc.includes(v) ? sc.filter((x) => x !== v) : [...sc, v]; ui.kbEdit.scope = sc.length ? sc : 'all'; return renderModalOnly(); }
     const kbr = t.closest('[data-refscope]'); if (kbr && ui.refEdit) { const v = kbr.dataset.refscope; let sc = Array.isArray(ui.refEdit.scope) ? ui.refEdit.scope.slice() : []; if (v === 'all') sc = []; else sc = sc.includes(v) ? sc.filter((x) => x !== v) : [...sc, v]; ui.refEdit.scope = sc.length ? sc : 'all'; act('kbUpdateRef', { ref: ui.refEdit }); return renderModalOnly(); }
     const kbf = t.closest('[data-kbfrom]'); if (kbf) { const a = agent(kbf.dataset.id); const m = a && a.chat.messages[Number(kbf.dataset.kbfrom)]; if (m) { const first = m.text.split('\n')[0].replace(/[#*`]/g, '').slice(0, 60); ui.kbEdit = { title: first, body: m.text, tags: [], scope: [a.id], mode: m.text.length > 1500 ? 'ref' : 'always', pinned: false, source: 'chat' }; ui.modal = { type: 'kb' }; render(); } return; }
+    const o3b = t.closest('[data-o3q]'); if (o3b) { const q = o3b.dataset.o3q; try { localStorage.setItem('o3q', q); } catch {} if (q === 'off') { ui.opsMode = 'cards'; try { localStorage.setItem('opsMode', 'cards'); } catch {} } else if (window.Office3D && window.Office3D.setQuality) window.Office3D.setQuality(q); ui.forceRender = true; return render(); }
     const thb = t.closest('[data-theme-set]'); if (thb) { act('saveSettings', { settings: { theme: thb.dataset.themeSet } }); return; }
     const scb = t.closest('[data-sched]'); if (scb) { ui.sched = { kind: scb.dataset.sched, days: ui.sched.days || [] }; return render(); }
     const dyb = t.closest('[data-day]'); if (dyb) { const d = Number(dyb.dataset.day); const ds = ui.sched.days || []; ui.sched.days = ds.includes(d) ? ds.filter((x) => x !== d) : [...ds, d]; return render(); }
@@ -954,7 +961,7 @@
       case 'pickAvatar': return act('pickAvatar', { id });
       case 'clearAvatar': { const a = agent(ui.agentDraft.id); act('saveAgent', { agent: { id: a.id, avatar: null } }); return; }
       case 'pickFolder': return act('pickFolder', { id });
-      case 'saveAgent': { const d = ui.agentDraft; const a = agent(d.id); const payload = { ...d }; delete payload.chat; payload.avatar = a.avatar; if (d.workspace.type === 'local') payload.workspace = { ...d.workspace, folder: a.workspace.folder }; await act('saveAgent', { agent: payload }); ui.agentDraft = null; return render(); }
+      case 'saveAgent': { const d = ui.agentDraft; const a = agent(d.id); const payload = { ...d }; delete payload.chat; delete payload.avatar; delete payload.avatarKey; if (d.workspace.type === 'local') payload.workspace = { ...d.workspace, folder: a.workspace.folder }; await act('saveAgent', { agent: payload }); ui.agentDraft = null; return render(); }
       case 'newChat': if (confirm('تبدي محادثة جديدة؟ القديمة تنمسح.')) act('newChat', { id }); return;
       case 'stopChat': return act('stopChat', { id });
       case 'pickClaude': return act('pickClaude');
@@ -1093,7 +1100,15 @@
   });
 
   // ---------- البداية ----------
-  api.onState((s) => { S = s; applyTheme(); scheduleRender(); });
+  let avFetching = false;
+  function syncAvatars() {
+    if (!S || avFetching) return;
+    const changedAv = S.agents.some((a) => (ui.avatarKeys[a.id] || '') !== (a.avatarKey || ''));
+    if (!changedAv) return;
+    avFetching = true;
+    act('getAvatars').then((m) => { ui.avatars = m || {}; ui.avatarKeys = Object.fromEntries(S.agents.map((a) => [a.id, a.avatarKey || ''])); avFetching = false; const mm = document.getElementById('main'); if (mm) mm.dataset.mode = 'x'; scheduleRender(); }).catch(() => { avFetching = false; });
+  }
+  api.onState((s) => { S = s; applyTheme(); syncAvatars(); scheduleRender(); });
   let raf = null;
   function scheduleRender() {
     if (raf) return;
@@ -1103,5 +1118,5 @@
       render();
     });
   }
-  act('getState').then((s) => { S = s; applyTheme(); render(); });
+  act('getState').then((s) => { S = s; applyTheme(); syncAvatars(); render(); });
 })();
